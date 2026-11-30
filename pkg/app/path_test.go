@@ -85,11 +85,11 @@ const schemaInfoModule = `module demo {
   }
 }`
 
-// generateTestPaths returns the generated paths of schemaInfoModule, by path.
-func generateTestPaths(t *testing.T) map[string]*generatedPath {
+// generateTestPaths returns the generated paths of a module named demo, by path.
+func generateTestPaths(t *testing.T, module string) map[string]*generatedPath {
 	t.Helper()
 	ms := yang.NewModules()
-	if err := ms.Parse(schemaInfoModule, "demo.yang"); err != nil {
+	if err := ms.Parse(module, "demo.yang"); err != nil {
 		t.Fatal(err)
 	}
 	if errs := ms.Process(); len(errs) > 0 {
@@ -114,7 +114,7 @@ func generateTestPaths(t *testing.T) map[string]*generatedPath {
 }
 
 func TestGeneratePathEnumTypedef(t *testing.T) {
-	gp, ok := generateTestPaths(t)["/action/admin"]
+	gp, ok := generateTestPaths(t, schemaInfoModule)["/action/admin"]
 	if !ok {
 		t.Fatal("path /action/admin not generated")
 	}
@@ -125,7 +125,7 @@ func TestGeneratePathEnumTypedef(t *testing.T) {
 }
 
 func TestGeneratePathSchemaInfo(t *testing.T) {
-	got := generateTestPaths(t)
+	got := generateTestPaths(t, schemaInfoModule)
 	kindDrop := []*generatedChoice{{Choice: "kind", Case: "drop", Mandatory: true}}
 	tests := []struct {
 		path      string
@@ -157,6 +157,65 @@ func TestGeneratePathSchemaInfo(t *testing.T) {
 			}
 			if gp.Presence != tt.presence {
 				t.Errorf("presence: got %v, want %v", gp.Presence, tt.presence)
+			}
+		})
+	}
+}
+
+const statusModule = `module demo {
+  yang-version 1.1;
+  namespace "urn:example:demo";
+  prefix d;
+  grouping counters {
+    leaf drops { type uint64; status deprecated; }
+  }
+  container system {
+    leaf name { type string; }
+    leaf mode {
+      type enumeration {
+        enum legacy { status obsolete; }
+        enum standard;
+      }
+    }
+    container bluetooth {
+      status obsolete;
+      leaf passkey { type string; }
+      leaf pairing { type boolean; status deprecated; }
+    }
+    choice banner {
+      status deprecated;
+      leaf motd { type string; }
+    }
+    container stats {
+      uses counters;
+    }
+  }
+}`
+
+func TestGeneratePathStatus(t *testing.T) {
+	got := generateTestPaths(t, statusModule)
+	want := map[string]string{
+		"/system":                   "",
+		"/system/name":              "",
+		"/system/mode":              "",
+		"/system/bluetooth":         "obsolete",
+		"/system/bluetooth/passkey": "obsolete",
+		"/system/bluetooth/pairing": "obsolete",
+		"/system/motd":              "deprecated",
+		"/system/stats":             "",
+		"/system/stats/drops":       "deprecated",
+	}
+	if len(got) != len(want) {
+		t.Fatalf("got %d paths, want %d: %v", len(got), len(want), got)
+	}
+	for p, status := range want {
+		t.Run(p, func(t *testing.T) {
+			gp, ok := got[p]
+			if !ok {
+				t.Fatalf("path %q not generated", p)
+			}
+			if gp.Status != status {
+				t.Errorf("status: got %q, want %q", gp.Status, status)
 			}
 		})
 	}

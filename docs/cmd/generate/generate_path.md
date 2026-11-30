@@ -25,6 +25,7 @@ With the `--json` flag of `gnmic generate`, each path is a JSON object. Empty fi
 | `choices` | Each `choice` above the node, from the root down, with the `case` that holds the node and `mandatory: true` for a mandatory choice. Choices and cases are not in the path, but a node in one case excludes the nodes of the other cases. |
 | `mandatory` | `true` for a mandatory leaf. |
 | `presence` | `true` for a presence container. |
+| `status` | `deprecated` or `obsolete` when the node or a node above it, choices and cases included, has that status. A current node has none. |
 
 ```bash
 gnmic generate path --file demo.yang --json --with-non-leaves

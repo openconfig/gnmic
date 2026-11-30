@@ -52,6 +52,39 @@ type generatedPath struct {
 	Choices   []*generatedChoice `json:"choices,omitempty"`
 	Mandatory bool               `json:"mandatory,omitempty"`
 	Presence  bool               `json:"presence,omitempty"`
+	// Status is deprecated or obsolete when the node or a node above it,
+	// choices and cases included, has that status; it is empty when current.
+	Status string `json:"status,omitempty"`
+}
+
+// yangStatusRank orders the YANG statuses, so a node takes the strongest
+// status of the nodes above it.
+var yangStatusRank = map[string]int{"current": 0, "deprecated": 1, "obsolete": 2}
+
+func yangStatus(n yang.Node) string {
+	var status *yang.Value
+	switch n := n.(type) {
+	case *yang.Container:
+		status = n.Status
+	case *yang.Leaf:
+		status = n.Status
+	case *yang.LeafList:
+		status = n.Status
+	case *yang.List:
+		status = n.Status
+	case *yang.Choice:
+		status = n.Status
+	case *yang.Case:
+		status = n.Status
+	case *yang.AnyXML:
+		status = n.Status
+	case *yang.AnyData:
+		status = n.Status
+	}
+	if status == nil {
+		return "current"
+	}
+	return status.Name
 }
 
 type generatedChoice struct {
@@ -292,7 +325,11 @@ func collectSchemaNodes(e *yang.Entry, leafOnly bool) []*yang.Entry {
 func (a *App) generatePath(entry *yang.Entry, pType string) *generatedPath {
 	gp := new(generatedPath)
 	caseName := ""
+	status := "current"
 	for e := entry; e != nil && e.Parent != nil; e = e.Parent {
+		if s := yangStatus(e.Node); yangStatusRank[s] > yangStatusRank[status] {
+			status = s
+		}
 		if e.IsCase() {
 			caseName = e.Name
 			continue
@@ -324,6 +361,9 @@ func (a *App) generatePath(entry *yang.Entry, pType string) *generatedPath {
 		if e.Prefix != nil {
 			gp.PathWithPrefix = fmt.Sprintf("/%s%s", prefixedElementName, gp.PathWithPrefix)
 		}
+	}
+	if status != "current" {
+		gp.Status = status
 	}
 	if ifFeature, ok := entry.Extra["if-feature"]; ok && ifFeature != nil {
 	APPEND:
