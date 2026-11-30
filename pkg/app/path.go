@@ -322,7 +322,8 @@ func (a *App) generatePath(entry *yang.Entry, pType string) *generatedPath {
 	gp.Description = entry.Description
 	if entry.Type != nil {
 		gp.Type = entry.Type.Name
-		if gp.Type == "enumeration" {
+		// a typedef of an enumeration has its own name but the same values
+		if entry.Type.Kind == yang.Yenum && entry.Type.Enum != nil {
 			gp.EnumValues = entry.Type.Enum.Names()
 		}
 	} else if entry.IsList() {

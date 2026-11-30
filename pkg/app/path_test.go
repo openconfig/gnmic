@@ -8,7 +8,12 @@
 
 package app
 
-import "testing"
+import (
+	"reflect"
+	"testing"
+
+	"github.com/openconfig/goyang/pkg/yang"
+)
 
 var collapseTestSet = map[string][]string{
 	"1": {
@@ -48,5 +53,73 @@ func TestCollapsePrefixes(t *testing.T) {
 				t.Fail()
 			}
 		})
+	}
+}
+
+const schemaInfoModule = `module demo {
+  yang-version 1.1;
+  namespace "urn:example:demo";
+  prefix d;
+  typedef admin-state {
+    type enumeration { enum enable; enum disable; }
+  }
+  container action {
+    leaf admin { type admin-state; }
+    choice kind {
+      mandatory true;
+      case accept {
+        leaf rate { type uint32; }
+      }
+      container drop {
+        presence "drop matching packets";
+        leaf log { type boolean; }
+      }
+    }
+    choice outer {
+      case a {
+        choice inner {
+          leaf b { type string; mandatory true; }
+        }
+      }
+    }
+  }
+}`
+
+// generateTestPaths returns the generated paths of schemaInfoModule, by path.
+func generateTestPaths(t *testing.T) map[string]*generatedPath {
+	t.Helper()
+	ms := yang.NewModules()
+	if err := ms.Parse(schemaInfoModule, "demo.yang"); err != nil {
+		t.Fatal(err)
+	}
+	if errs := ms.Process(); len(errs) > 0 {
+		t.Fatal(errs)
+	}
+	root, errs := ms.GetModule("demo")
+	if len(errs) > 0 {
+		t.Fatal(errs)
+	}
+	a := &App{}
+	paths := make(map[string]*generatedPath)
+	for _, e := range root.Dir {
+		for _, n := range collectSchemaNodes(e, false) {
+			if n.IsChoice() || n.IsCase() {
+				continue
+			}
+			gp := a.generatePath(n, "xpath")
+			paths[gp.Path] = gp
+		}
+	}
+	return paths
+}
+
+func TestGeneratePathEnumTypedef(t *testing.T) {
+	gp, ok := generateTestPaths(t)["/action/admin"]
+	if !ok {
+		t.Fatal("path /action/admin not generated")
+	}
+	want := []string{"disable", "enable"}
+	if !reflect.DeepEqual(gp.EnumValues, want) {
+		t.Errorf("enum-values: got %v, want %v", gp.EnumValues, want)
 	}
 }
