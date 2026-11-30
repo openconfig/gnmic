@@ -46,6 +46,51 @@ type generatedPath struct {
 	IsState        bool     `json:"is-state,omitempty"`
 	Namespace      string   `json:"namespace,omitempty"`
 	FeatureList    []string `json:"if-features,omitempty"`
+	// Choices lists the choice and case of each choice node above the
+	// node, from the root down. They are not in the path, but a node in one
+	// case excludes the nodes of the other cases.
+	Choices   []*generatedChoice `json:"choices,omitempty"`
+	Mandatory bool               `json:"mandatory,omitempty"`
+	Presence  bool               `json:"presence,omitempty"`
+	// Status is deprecated or obsolete when the node or a node above it,
+	// choices and cases included, has that status; it is empty when current.
+	Status string `json:"status,omitempty"`
+}
+
+// yangStatusRank orders the YANG statuses, so a node takes the strongest
+// status of the nodes above it.
+var yangStatusRank = map[string]int{"current": 0, "deprecated": 1, "obsolete": 2}
+
+func yangStatus(n yang.Node) string {
+	var status *yang.Value
+	switch n := n.(type) {
+	case *yang.Container:
+		status = n.Status
+	case *yang.Leaf:
+		status = n.Status
+	case *yang.LeafList:
+		status = n.Status
+	case *yang.List:
+		status = n.Status
+	case *yang.Choice:
+		status = n.Status
+	case *yang.Case:
+		status = n.Status
+	case *yang.AnyXML:
+		status = n.Status
+	case *yang.AnyData:
+		status = n.Status
+	}
+	if status == nil {
+		return "current"
+	}
+	return status.Name
+}
+
+type generatedChoice struct {
+	Choice    string `json:"choice"`
+	Case      string `json:"case"`
+	Mandatory bool   `json:"mandatory,omitempty"`
 }
 
 func (a *App) PathCmdRun(d, f, e []string, pgo pathGenOpts) error {
@@ -279,8 +324,22 @@ func collectSchemaNodes(e *yang.Entry, leafOnly bool) []*yang.Entry {
 
 func (a *App) generatePath(entry *yang.Entry, pType string) *generatedPath {
 	gp := new(generatedPath)
+	caseName := ""
+	status := "current"
 	for e := entry; e != nil && e.Parent != nil; e = e.Parent {
-		if e.IsCase() || e.IsChoice() {
+		if s := yangStatus(e.Node); yangStatusRank[s] > yangStatusRank[status] {
+			status = s
+		}
+		if e.IsCase() {
+			caseName = e.Name
+			continue
+		}
+		if e.IsChoice() {
+			gp.Choices = append([]*generatedChoice{{
+				Choice:    e.Name,
+				Case:      caseName,
+				Mandatory: e.Mandatory == yang.TSTrue,
+			}}, gp.Choices...)
 			continue
 		}
 		elementName := e.Name
@@ -303,6 +362,9 @@ func (a *App) generatePath(entry *yang.Entry, pType string) *generatedPath {
 			gp.PathWithPrefix = fmt.Sprintf("/%s%s", prefixedElementName, gp.PathWithPrefix)
 		}
 	}
+	if status != "current" {
+		gp.Status = status
+	}
 	if ifFeature, ok := entry.Extra["if-feature"]; ok && ifFeature != nil {
 	APPEND:
 		for _, feature := range ifFeature {
@@ -322,7 +384,8 @@ func (a *App) generatePath(entry *yang.Entry, pType string) *generatedPath {
 	gp.Description = entry.Description
 	if entry.Type != nil {
 		gp.Type = entry.Type.Name
-		if gp.Type == "enumeration" {
+		// a typedef of an enumeration has its own name but the same values
+		if entry.Type.Kind == yang.Yenum && entry.Type.Enum != nil {
 			gp.EnumValues = entry.Type.Enum.Names()
 		}
 	} else if entry.IsList() {
@@ -338,6 +401,10 @@ func (a *App) generatePath(entry *yang.Entry, pType string) *generatedPath {
 	}
 
 	gp.IsState = isState(entry)
+	gp.Mandatory = entry.Mandatory == yang.TSTrue
+	if c, ok := entry.Node.(*yang.Container); ok && c.Presence != nil {
+		gp.Presence = true
+	}
 	gp.Namespace = entry.Namespace().NName()
 	if pType == "gnmi" {
 		gnmiPath, err := path.ParsePath(gp.Path)
