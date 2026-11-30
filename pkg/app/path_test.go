@@ -123,3 +123,41 @@ func TestGeneratePathEnumTypedef(t *testing.T) {
 		t.Errorf("enum-values: got %v, want %v", gp.EnumValues, want)
 	}
 }
+
+func TestGeneratePathSchemaInfo(t *testing.T) {
+	got := generateTestPaths(t)
+	kindDrop := []*generatedChoice{{Choice: "kind", Case: "drop", Mandatory: true}}
+	tests := []struct {
+		path      string
+		choices   []*generatedChoice
+		mandatory bool
+		presence  bool
+	}{
+		{path: "/action"},
+		{path: "/action/admin"},
+		{path: "/action/rate", choices: []*generatedChoice{{Choice: "kind", Case: "accept", Mandatory: true}}},
+		{path: "/action/drop", choices: kindDrop, presence: true},
+		{path: "/action/drop/log", choices: kindDrop},
+		{path: "/action/b", choices: []*generatedChoice{{Choice: "outer", Case: "a"}, {Choice: "inner", Case: "b"}}, mandatory: true},
+	}
+	if len(got) != len(tests) {
+		t.Fatalf("got %d paths, want %d: %v", len(got), len(tests), got)
+	}
+	for _, tt := range tests {
+		t.Run(tt.path, func(t *testing.T) {
+			gp, ok := got[tt.path]
+			if !ok {
+				t.Fatalf("path %q not generated", tt.path)
+			}
+			if !reflect.DeepEqual(gp.Choices, tt.choices) {
+				t.Errorf("choices: got %+v, want %+v", gp.Choices, tt.choices)
+			}
+			if gp.Mandatory != tt.mandatory {
+				t.Errorf("mandatory: got %v, want %v", gp.Mandatory, tt.mandatory)
+			}
+			if gp.Presence != tt.presence {
+				t.Errorf("presence: got %v, want %v", gp.Presence, tt.presence)
+			}
+		})
+	}
+}

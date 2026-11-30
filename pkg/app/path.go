@@ -46,6 +46,18 @@ type generatedPath struct {
 	IsState        bool     `json:"is-state,omitempty"`
 	Namespace      string   `json:"namespace,omitempty"`
 	FeatureList    []string `json:"if-features,omitempty"`
+	// Choices lists the choice and case of each choice node above the
+	// node, from the root down. They are not in the path, but a node in one
+	// case excludes the nodes of the other cases.
+	Choices   []*generatedChoice `json:"choices,omitempty"`
+	Mandatory bool               `json:"mandatory,omitempty"`
+	Presence  bool               `json:"presence,omitempty"`
+}
+
+type generatedChoice struct {
+	Choice    string `json:"choice"`
+	Case      string `json:"case"`
+	Mandatory bool   `json:"mandatory,omitempty"`
 }
 
 func (a *App) PathCmdRun(d, f, e []string, pgo pathGenOpts) error {
@@ -279,8 +291,18 @@ func collectSchemaNodes(e *yang.Entry, leafOnly bool) []*yang.Entry {
 
 func (a *App) generatePath(entry *yang.Entry, pType string) *generatedPath {
 	gp := new(generatedPath)
+	caseName := ""
 	for e := entry; e != nil && e.Parent != nil; e = e.Parent {
-		if e.IsCase() || e.IsChoice() {
+		if e.IsCase() {
+			caseName = e.Name
+			continue
+		}
+		if e.IsChoice() {
+			gp.Choices = append([]*generatedChoice{{
+				Choice:    e.Name,
+				Case:      caseName,
+				Mandatory: e.Mandatory == yang.TSTrue,
+			}}, gp.Choices...)
 			continue
 		}
 		elementName := e.Name
@@ -339,6 +361,10 @@ func (a *App) generatePath(entry *yang.Entry, pType string) *generatedPath {
 	}
 
 	gp.IsState = isState(entry)
+	gp.Mandatory = entry.Mandatory == yang.TSTrue
+	if c, ok := entry.Node.(*yang.Container); ok && c.Presence != nil {
+		gp.Presence = true
+	}
 	gp.Namespace = entry.Namespace().NName()
 	if pType == "gnmi" {
 		gnmiPath, err := path.ParsePath(gp.Path)
