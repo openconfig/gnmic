@@ -106,6 +106,16 @@ This flag applies only in case `--mode` is set to `STREAM` and `--stream-mode` i
 
 When the `[--updates-only]` flag is set to true, the target MUST not transmit the current state of the paths that the client has subscribed to, but rather should send only updates to them.
 
+#### config only
+
+The `[--config-only]` flag adds the [gNMI Config Subscription extension](https://github.com/openconfig/reference/blob/master/rpc/gnmi/gnmi-config-subscriptions.md) to the SubscribeRequest, with its action set to `ConfigSubscriptionStart`.
+
+A target that supports the extension returns only the data leaves it considers writable (configuration), even for YANG models that do not separate config and state into distinct containers.
+
+With an `ON_CHANGE` stream subscription, the target marks the end of the updates triggered by each commit with a SubscribeResponse carrying a `ConfigSubscriptionSyncDone` extension. With the `json` output format, gNMIc prints it in the response's `extensions` field.
+
+The extension applies to the whole SubscribeRequest. When set in a subscription config file, use `config-only: true` at the subscription level, not inside `stream-subscriptions` entries.
+
 #### name
 
 The `[--name]` flag is used to trigger one or multiple subscriptions already defined in the configuration file see [defining subscriptions](../user_guide/subscriptions.md)
@@ -182,6 +192,14 @@ gnmic -a <ip:port> sub --path "/state/port[port-id=*]/statistics" \
 ```bash
 gnmic -a <ip:port> sub --path "/state/port[port-id=*]/statistics" \
                        --mode once
+```
+
+#### 5. on-change config subscription
+
+```bash
+gnmic -a <ip:port> sub --path "openconfig-interfaces:/interfaces" \
+                       --stream-mode on-change \
+                       --config-only
 ```
 
 <script

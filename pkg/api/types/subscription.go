@@ -39,6 +39,7 @@ type SubscriptionConfig struct {
 	StreamSubscriptions []*SubscriptionConfig `mapstructure:"stream-subscriptions,omitempty" json:"stream-subscriptions,omitempty"`
 	Outputs             []string              `mapstructure:"outputs,omitempty" json:"outputs,omitempty"`
 	Depth               uint32                `mapstructure:"depth,omitempty" json:"depth,omitempty"`
+	ConfigOnly          bool                  `mapstructure:"config-only,omitempty" json:"config-only,omitempty"`
 }
 
 type HistoryConfig struct {

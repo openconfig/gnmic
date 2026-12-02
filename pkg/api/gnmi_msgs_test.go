@@ -1224,6 +1224,43 @@ var subscribeRequestTestSet = map[string]subscribeRequestInput{
 			},
 		},
 	},
+	"subscription_list_config_subscription": {
+		opts: []GNMIOption{
+			Subscription(
+				Path("system/name"),
+				SubscriptionMode("on_change"),
+			),
+			Extension_ConfigSubscriptionStart(),
+		},
+		req: &gnmi.SubscribeRequest{
+			Request: &gnmi.SubscribeRequest_Subscribe{
+				Subscribe: &gnmi.SubscriptionList{
+					Subscription: []*gnmi.Subscription{
+						{
+							Mode: gnmi.SubscriptionMode_ON_CHANGE,
+							Path: &gnmi.Path{
+								Elem: []*gnmi.PathElem{
+									{Name: "system"},
+									{Name: "name"},
+								},
+							},
+						},
+					},
+				},
+			},
+			Extension: []*gnmi_ext.Extension{
+				{
+					Ext: &gnmi_ext.Extension_ConfigSubscription{
+						ConfigSubscription: &gnmi_ext.ConfigSubscription{
+							Action: &gnmi_ext.ConfigSubscription_Start{
+								Start: &gnmi_ext.ConfigSubscriptionStart{},
+							},
+						},
+					},
+				},
+			},
+		},
+	},
 }
 
 func TestNewSubscribeRequest(t *testing.T) {
