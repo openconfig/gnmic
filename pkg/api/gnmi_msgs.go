@@ -424,6 +424,34 @@ func Extension_Depth(lvl uint32) func(msg proto.Message) error {
 	}
 }
 
+// Extension_ConfigSubscriptionStart creates a GNMIOption that adds a gNMI extension of
+// type ConfigSubscription with a ConfigSubscriptionStart action, as defined in
+// https://github.com/openconfig/reference/blob/master/rpc/gnmi/gnmi-config-subscriptions.md
+func Extension_ConfigSubscriptionStart() func(msg proto.Message) error {
+	return func(msg proto.Message) error {
+		if msg == nil {
+			return ErrInvalidMsgType
+		}
+		switch msg := msg.ProtoReflect().Interface().(type) {
+		case *gnmi.SubscribeRequest:
+			fn := Extension(
+				&gnmi_ext.Extension{
+					Ext: &gnmi_ext.Extension_ConfigSubscription{
+						ConfigSubscription: &gnmi_ext.ConfigSubscription{
+							Action: &gnmi_ext.ConfigSubscription_Start{
+								Start: &gnmi_ext.ConfigSubscriptionStart{},
+							},
+						},
+					},
+				},
+			)
+			return fn(msg)
+		default:
+			return fmt.Errorf("option Extension_ConfigSubscriptionStart: %w: %T", ErrInvalidMsgType, msg)
+		}
+	}
+}
+
 // Extension_HistorySnapshotTime creates a GNMIOption that adds a gNMI extension of
 // type History Snapshot with the supplied snapshot time.
 // the snapshot value can be nanoseconds since Unix epoch or a date in RFC3339 format

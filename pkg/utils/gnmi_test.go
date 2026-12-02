@@ -5,7 +5,9 @@ import (
 
 	"github.com/AlekSi/pointer"
 	"github.com/google/go-cmp/cmp"
+	"github.com/openconfig/gnmi/proto/gnmi_ext"
 	"github.com/openconfig/gnmic/pkg/api/types"
+	"google.golang.org/protobuf/testing/protocmp"
 )
 
 func TestValidateSubscriptionConfig(t *testing.T) {
@@ -94,6 +96,23 @@ func TestValidateSubscriptionConfig(t *testing.T) {
 			},
 			wantErr: true,
 		},
+		"config-only": {
+			sc: &types.SubscriptionConfig{Name: "sub", Paths: []string{"/"}, ConfigOnly: true},
+		},
+		"stream-subscriptions with config-only on the subscription": {
+			sc: &types.SubscriptionConfig{
+				Name:                "sub",
+				ConfigOnly:          true,
+				StreamSubscriptions: []*types.SubscriptionConfig{{Paths: []string{"/"}, StreamMode: "on-change"}},
+			},
+		},
+		"stream-subscription with config-only": {
+			sc: &types.SubscriptionConfig{
+				Name:                "sub",
+				StreamSubscriptions: []*types.SubscriptionConfig{{Paths: []string{"/"}, ConfigOnly: true}},
+			},
+			wantErr: true,
+		},
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -156,6 +175,78 @@ func TestSetSubscriptionDefaults(t *testing.T) {
 			setSubscriptionDefaults(tc.sc)
 			if diff := cmp.Diff(tc.want, tc.sc); diff != "" {
 				t.Errorf("setSubscriptionDefaults() diff (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+func TestCreateSubscribeRequestConfigOnly(t *testing.T) {
+	configSubscriptionExt := &gnmi_ext.Extension{
+		Ext: &gnmi_ext.Extension_ConfigSubscription{
+			ConfigSubscription: &gnmi_ext.ConfigSubscription{
+				Action: &gnmi_ext.ConfigSubscription_Start{
+					Start: &gnmi_ext.ConfigSubscriptionStart{},
+				},
+			},
+		},
+	}
+	tests := map[string]struct {
+		sc   *types.SubscriptionConfig
+		want []*gnmi_ext.Extension
+	}{
+		"disabled": {
+			sc: &types.SubscriptionConfig{Name: "sub", Paths: []string{"/interfaces"}},
+		},
+		"stream on-change": {
+			sc: &types.SubscriptionConfig{
+				Name:       "sub",
+				Paths:      []string{"/interfaces"},
+				StreamMode: "on-change",
+				ConfigOnly: true,
+			},
+			want: []*gnmi_ext.Extension{configSubscriptionExt},
+		},
+		"once": {
+			sc: &types.SubscriptionConfig{
+				Name:       "sub",
+				Paths:      []string{"/interfaces"},
+				Mode:       "once",
+				ConfigOnly: true,
+			},
+			want: []*gnmi_ext.Extension{configSubscriptionExt},
+		},
+		"stream-subscriptions": {
+			sc: &types.SubscriptionConfig{
+				Name:       "sub",
+				ConfigOnly: true,
+				StreamSubscriptions: []*types.SubscriptionConfig{
+					{Paths: []string{"/interfaces"}, StreamMode: "on-change"},
+					{Paths: []string{"/system"}, StreamMode: "sample"},
+				},
+			},
+			want: []*gnmi_ext.Extension{configSubscriptionExt},
+		},
+		"with depth": {
+			sc: &types.SubscriptionConfig{
+				Name:       "sub",
+				Paths:      []string{"/interfaces"},
+				Depth:      2,
+				ConfigOnly: true,
+			},
+			want: []*gnmi_ext.Extension{
+				{Ext: &gnmi_ext.Extension_Depth{Depth: &gnmi_ext.Depth{Level: 2}}},
+				configSubscriptionExt,
+			},
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			req, err := CreateSubscribeRequest(tc.sc, nil, "json")
+			if err != nil {
+				t.Fatalf("CreateSubscribeRequest() error = %v", err)
+			}
+			if diff := cmp.Diff(tc.want, req.GetExtension(), protocmp.Transform()); diff != "" {
+				t.Errorf("CreateSubscribeRequest() extensions diff (-want +got):\n%s", diff)
 			}
 		})
 	}
