@@ -111,7 +111,48 @@ subscriptions:
       end:
     # uint32, depth value as per: https://github.com/openconfig/reference/blob/master/rpc/gnmi/gnmi-depth.md
     depth: 0
+    # list of tags built from fields of registered gNMI extensions in the subscribe responses,
+    # see "Tags from gNMI extensions" below.
+    extension-tags:
+      - id: 1
+        field: 2
+        type: varint
+        tag: component_id
+        default: "0"
 ```
+
+#### Tags from gNMI extensions
+
+Some targets attach a registered gNMI extension to every subscribe response that identifies where the data comes from. Junos adds the Juniper telemetry header (registered extension id 1) to each response, and on a router with several linecards, each linecard sends its own response with identical path keys. Without an extra tag the series of the different linecards collide.
+
+`extension-tags` turns a top level field of such an extension into an event tag. The payload is read as raw protobuf wire format, so no `.proto` file is needed.
+
+```yaml
+subscriptions:
+  firewall:
+    mode: stream
+    extension-tags:
+      # tag component_id=<linecard>, taken from field 2 of registered extension 1
+      - id: 1
+        field: 2
+        # varint (default): the number as a decimal string. string: the field as UTF-8 text.
+        type: varint
+        tag: component_id
+        # value to use when the extension is present but the field is not.
+        # Protobuf omits fields that hold their zero value, so linecard 0 has no field 2.
+        default: "0"
+    stream-subscriptions:
+      - paths:
+          - /junos/system/linecard/firewall
+        stream-mode: sample
+        sample-interval: 10s
+```
+
+- No tag is added if the response has no extension with that `id`, so devices without the extension are not affected.
+- No tag is added if the payload is malformed or the field has another wire type than `type`.
+- If a field is repeated, the last value is used.
+- The tags are added to the event like the `event-tags` of a target, which can override them.
+- `extension-tags` can only be set in the configuration file. It is applied by the `subscribe` command, the `collect` command does not apply it yet.
 
 #### Subscription config to gNMI SubscribeRequest
 

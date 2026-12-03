@@ -33,6 +33,7 @@ import (
 	"github.com/openconfig/gnmic/pkg/formatters"
 	"github.com/openconfig/gnmic/pkg/logging"
 	"github.com/openconfig/gnmic/pkg/outputs"
+	gnmicutils "github.com/openconfig/gnmic/pkg/utils"
 )
 
 const (
@@ -280,6 +281,11 @@ func (a *App) StartTargetsManager(ctx context.Context) {
 					}
 					if rsp.SubscriptionConfig.Target != "" {
 						m["subscription-target"] = rsp.SubscriptionConfig.Target
+					}
+					// tags built from fields of registered gNMI extensions, see the subscription's
+					// extension-tags. The target's event-tags below may override them.
+					for k, v := range gnmicutils.ExtensionTags(rsp.Response.GetExtension(), rsp.SubscriptionConfig.ExtensionTags) {
+						m[k] = v
 					}
 					for k, v := range t.Config.EventTags {
 						m[k] = v
