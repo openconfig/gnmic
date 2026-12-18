@@ -76,13 +76,14 @@ func (p *prometheusOutput) registerService(ctx context.Context) {
 		}
 	}
 	doneCh := make(chan struct{})
+	var client *api.Client
 INITCONSUL:
 	if ctx.Err() != nil {
 		if errors.Is(ctx.Err(), context.Canceled) {
 			logging.LogErrUnlessCanceled(p.logger, ctx.Err(), "context canceled")
 			close(doneCh)
-			if p.consulClient != nil {
-				err = p.consulClient.Agent().ServiceDeregister(cfg.ServiceRegistration.id)
+			if client != nil {
+				err = client.Agent().ServiceDeregister(cfg.ServiceRegistration.id)
 				if err != nil {
 					p.logger.Warn("failed to deregister service in consul", "err", err)
 				}
@@ -90,13 +91,16 @@ INITCONSUL:
 			return
 		}
 	}
-	p.consulClient, err = api.NewClient(clientConfig)
+	client, err = api.NewClient(clientConfig)
 	if err != nil {
 		p.logger.Warn("failed to connect to consul", "err", err)
 		time.Sleep(1 * time.Second)
 		goto INITCONSUL
 	}
-	self, err := p.consulClient.Agent().Self()
+	p.Lock()
+	p.consulClient = client
+	p.Unlock()
+	self, err := client.Agent().Self()
 	if err != nil {
 		p.logger.Warn("failed to connect to consul", "err", err)
 		time.Sleep(1 * time.Second)
@@ -145,13 +149,13 @@ INITCONSUL:
 	}
 	b, _ := json.Marshal(service)
 	p.logger.Debug("registering service", "spec", string(b))
-	err = p.consulClient.Agent().ServiceRegister(service)
+	err = client.Agent().ServiceRegister(service)
 	if err != nil {
 		p.logger.Error("failed to register service in consul", "err", err)
 		return
 	}
 
-	err = p.consulClient.Agent().UpdateTTL(ttlCheckID, "", api.HealthPassing)
+	err = client.Agent().UpdateTTL(ttlCheckID, "", api.HealthPassing)
 	if err != nil {
 		p.logger.Warn("failed to pass TTL check", "err", err)
 	}
@@ -159,12 +163,12 @@ INITCONSUL:
 	for {
 		select {
 		case <-ticker.C:
-			err = p.consulClient.Agent().UpdateTTL(ttlCheckID, "", api.HealthPassing)
+			err = client.Agent().UpdateTTL(ttlCheckID, "", api.HealthPassing)
 			if err != nil {
 				p.logger.Warn("failed to update TTL check to Passing", "err", err)
 			}
 		case <-ctx.Done():
-			err = p.consulClient.Agent().UpdateTTL(ttlCheckID, ctx.Err().Error(), api.HealthCritical)
+			err = client.Agent().UpdateTTL(ttlCheckID, ctx.Err().Error(), api.HealthCritical)
 			if err != nil {
 				p.logger.Warn("failed to update TTL check to Critical", "err", err)
 			}

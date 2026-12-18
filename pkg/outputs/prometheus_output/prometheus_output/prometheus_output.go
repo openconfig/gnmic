@@ -319,11 +319,15 @@ func (p *prometheusOutput) Update(ctx context.Context, cfg map[string]any) error
 	dc := new(dynConfig)
 	// apply defaults and derived fields for the new config
 	tmp := *newCfg    // copy for mutation
-	if p.cfg != nil { // init name and service registration name, id and tags
+	if currCfg != nil { // init name and service registration name, id and tags
 		tmp.Name = currCfg.Name
-		if currCfg.ServiceRegistration != nil {
+		if tmp.ServiceRegistration != nil {
 			if tmp.ServiceRegistration.Name == "" {
-				tmp.ServiceRegistration.Name = currCfg.ServiceRegistration.Name
+				if currCfg.ServiceRegistration != nil && currCfg.ServiceRegistration.Name != "" {
+					tmp.ServiceRegistration.Name = currCfg.ServiceRegistration.Name
+				} else {
+					tmp.ServiceRegistration.Name = fmt.Sprintf("prometheus-%s", tmp.Name)
+				}
 			}
 			tmp.ServiceRegistration.id = fmt.Sprintf("%s-%s", tmp.ServiceRegistration.Name, tmp.Name)
 			tmp.ServiceRegistration.Tags = append(tmp.ServiceRegistration.Tags, fmt.Sprintf("gnmic-instance=%s", tmp.ServiceRegistration.Name))
@@ -749,7 +753,7 @@ func (p *prometheusOutput) workerHandleEvent(evs ...*formatters.EventMsg) {
 		// if the entry key is not present add it to the map.
 		// if present add it only if the entry timestamp is newer than the
 		// existing one.
-		if !ok || mk.m.Time == nil || (ok && mk.m.Time != nil && e.Time.Before(*mk.m.Time)) {
+		if !ok || mk.m.Time == nil || e.Time == nil || e.Time.Before(*mk.m.Time) {
 			p.entries[mk.k] = mk.m
 			p.logger.Debug("saved metric", "key", mk.k, "metric", mk.m)
 		}
@@ -763,7 +767,7 @@ func (p *prometheusOutput) expireMetrics() {
 	}
 	expiry := time.Now().Add(-cfg.Expiration)
 	for k, e := range p.entries {
-		if cfg.ExportTimestamps {
+		if cfg.ExportTimestamps && e.Time != nil {
 			if e.Time.Before(expiry) {
 				delete(p.entries, k)
 			}

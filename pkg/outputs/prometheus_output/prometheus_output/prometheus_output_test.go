@@ -16,6 +16,7 @@ import (
 	"github.com/zestor-dev/zestor/store"
 	"github.com/zestor-dev/zestor/store/gomap"
 
+	"github.com/openconfig/gnmic/pkg/formatters"
 	"github.com/openconfig/gnmic/pkg/outputs"
 )
 
@@ -449,5 +450,112 @@ func TestPrometheusOutputValidate(t *testing.T) {
 				t.Fatalf("unexpected error: %v", err)
 			}
 		})
+	}
+}
+
+func TestUpdateRemoveServiceRegistration(t *testing.T) {
+	ctx := context.Background()
+	p := &prometheusOutput{}
+	err := p.Init(ctx, "test-prom", map[string]any{
+		"listen": "127.0.0.1:0",
+		"service-registration": map[string]any{
+			"address": "127.0.0.1:8500",
+			"name":    "my-svc",
+		},
+	}, outputs.WithConfigStore(gomap.NewMemStore(store.StoreOptions[any]{})))
+	if err != nil {
+		t.Fatalf("Init failed: %v", err)
+	}
+	defer p.Close()
+
+	err = p.Update(ctx, map[string]any{
+		"listen": "127.0.0.1:0",
+	})
+	if err != nil {
+		t.Fatalf("Update removing service-registration failed: %v", err)
+	}
+	if p.cfg.Load().ServiceRegistration != nil {
+		t.Fatalf("expected ServiceRegistration to be nil after removal")
+	}
+
+	// Re-adding service-registration without an explicit name should populate defaults.
+	err = p.Update(ctx, map[string]any{
+		"listen": "127.0.0.1:0",
+		"service-registration": map[string]any{
+			"address": "127.0.0.1:8500",
+		},
+	})
+	if err != nil {
+		t.Fatalf("Update adding service-registration failed: %v", err)
+	}
+	sr := p.cfg.Load().ServiceRegistration
+	if sr == nil {
+		t.Fatalf("expected ServiceRegistration to be non-nil")
+	}
+	if sr.Name != "prometheus-test-prom" {
+		t.Fatalf("expected default service name prometheus-test-prom, got %q", sr.Name)
+	}
+}
+
+func TestUpdateExportTimestampsToggle(t *testing.T) {
+	ctx := context.Background()
+	p := &prometheusOutput{}
+	err := p.Init(ctx, "test-prom-ts", map[string]any{
+		"listen":            "127.0.0.1:0",
+		"export-timestamps": false,
+		"expiration":        "50ms",
+	}, outputs.WithConfigStore(gomap.NewMemStore(store.StoreOptions[any]{})))
+	if err != nil {
+		t.Fatalf("Init failed: %v", err)
+	}
+	defer p.Close()
+
+	// Store two entries while export-timestamps is false (PromMetric.Time == nil).
+	p.WriteEvent(ctx, &formatters.EventMsg{
+		Name:      "sub",
+		Timestamp: time.Now().UnixNano(),
+		Tags:      map[string]string{"target": "r1"},
+		Values: map[string]any{
+			"in_octets":  float64(10),
+			"out_octets": float64(5),
+		},
+	})
+
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		p.Lock()
+		n := len(p.entries)
+		p.Unlock()
+		if n == 2 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	// Toggle export-timestamps to true.
+	err = p.Update(ctx, map[string]any{
+		"listen":            "127.0.0.1:0",
+		"export-timestamps": true,
+		"expiration":        "50ms",
+	})
+	if err != nil {
+		t.Fatalf("Update failed: %v", err)
+	}
+
+	// Updating an existing nil-Time entry with a timestamped event must not panic.
+	p.WriteEvent(ctx, &formatters.EventMsg{
+		Name:      "sub",
+		Timestamp: time.Now().UnixNano(),
+		Tags:      map[string]string{"target": "r1"},
+		Values:    map[string]any{"in_octets": float64(20)},
+	})
+
+	// Collecting (which calls expireMetrics) while out_octets still has Time == nil must not panic.
+	_ = collectMetrics(p)
+
+	// Wait past expiration so expireMetricsPeriodic also exercises nil-Time expiration.
+	time.Sleep(150 * time.Millisecond)
+	if got := collectMetrics(p); len(got) != 0 {
+		t.Fatalf("expected all metrics to expire, got %d", len(got))
 	}
 }
