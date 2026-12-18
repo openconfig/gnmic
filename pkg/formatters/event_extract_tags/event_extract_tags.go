@@ -154,7 +154,7 @@ func (p *extractTags) addTags(e *formatters.EventMsg, re *regexp.Regexp, s strin
 				e.Tags[name] = matches[i]
 				continue
 			}
-			if _, ok := e.Tags[matches[i]]; !ok {
+			if _, ok := e.Tags[name]; !ok {
 				e.Tags[name] = matches[i]
 			}
 		}
