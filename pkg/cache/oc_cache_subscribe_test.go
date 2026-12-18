@@ -315,3 +315,51 @@ func TestOnChange_ContextCancelClosesAndUnregisters(t *testing.T) {
 		t.Fatalf("write blocked on a stale match client")
 	}
 }
+
+// canceling an on-change subscriber that is not draining its channel while a
+// Write is in progress must unblock the writer, close the channel, and leave
+// the shared match tree usable for unrelated writes.
+func TestOnChange_ContextCancelDuringBlockedWriteDoesNotDeadlock(t *testing.T) {
+	c := newTestCache()
+	ctx, cancel := context.WithCancel(context.Background())
+	ch := c.Subscribe(ctx, onChangeOpts("t1", true))
+	time.Sleep(settle)
+
+	write1Done := make(chan struct{})
+	go func() {
+		c.Write(context.Background(), "s1", subUpdate("t1", 1, "name"))
+		close(write1Done)
+	}()
+	time.Sleep(settle)
+
+	// Consumer cancels without draining ch.
+	cancel()
+
+	select {
+	case <-write1Done:
+	case <-time.After(time.Second):
+		t.Fatalf("blocked write did not return after subscriber context cancel")
+	}
+
+	// An unrelated target write must not be wedged on gc.match.mu.
+	write2Done := make(chan struct{})
+	go func() {
+		c.Write(context.Background(), "s2", subUpdate("t2", 2, "name"))
+		close(write2Done)
+	}()
+	select {
+	case <-write2Done:
+	case <-time.After(time.Second):
+		t.Fatalf("unrelated write deadlocked after subscriber context cancel")
+	}
+
+	// Subscribe goroutine must finish cleanup and close ch.
+	select {
+	case _, ok := <-ch:
+		if ok {
+			t.Fatalf("expected closed channel after context cancel")
+		}
+	case <-time.After(time.Second):
+		t.Fatalf("subscriber channel not closed after context cancel")
+	}
+}

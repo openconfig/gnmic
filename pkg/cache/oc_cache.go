@@ -346,14 +346,17 @@ func (gc *gnmiCache) handleOnChangeQuery(ctx context.Context, ro *ReadOpts, ch c
 		cp, err := path.CompletePath(p, nil)
 		if err != nil {
 			gc.logger.Error("failed to generate CompletePath", "path", p)
-			ch <- &Notification{Err: err}
+			select {
+			case ch <- &Notification{Err: err}:
+			case <-ctx.Done():
+			}
 			return
 		}
 		// live updates: [subscription, target, path...]
 		fp := make([]string, 0, len(cp)+2)
 		fp = append(fp, sub, ro.Target)
 		fp = append(fp, cp...)
-		remove := gc.match.AddQuery(fp, &matchClient{ch: ch})
+		remove := gc.match.AddQuery(fp, &matchClient{ctx: ctx, ch: ch})
 		defer remove()
 
 		// current state, from the caches that exist now.
@@ -370,13 +373,23 @@ func (gc *gnmiCache) handleOnChangeQuery(ctx context.Context, ro *ReadOpts, ch c
 					func(_ []string, l *ctree.Leaf, _ interface{}) error {
 						switch gl := l.Value().(type) {
 						case *gnmi.Notification:
-							ch <- &Notification{Name: name, Notification: gl}
+							select {
+							case ch <- &Notification{Name: name, Notification: gl}:
+							case <-ctx.Done():
+								return ctx.Err()
+							}
 						}
 						return nil
 					})
 				if err != nil {
+					if ctx.Err() != nil {
+						return
+					}
 					gc.logger.Error("failed to run cache query", "subscription", name, "target", ro.Target, "path", cp, "err", err)
-					ch <- &Notification{Name: name, Err: err}
+					select {
+					case ch <- &Notification{Name: name, Err: err}:
+					case <-ctx.Done():
+					}
 					return
 				}
 			}
@@ -499,7 +512,8 @@ func (gc *gnmiCache) DeleteTarget(name string) {
 
 // matchClient forwards the updates matched in the shared tree to a reader.
 type matchClient struct {
-	ch chan *Notification
+	ctx context.Context
+	ch  chan *Notification
 }
 
 func (m *matchClient) Update(n interface{}) {
@@ -509,9 +523,12 @@ func (m *matchClient) Update(n interface{}) {
 	}
 	switch v := u.leaf.Value().(type) {
 	case *gnmi.Notification:
-		m.ch <- &Notification{
+		select {
+		case m.ch <- &Notification{
 			Name:         u.sub,
 			Notification: v,
+		}:
+		case <-m.ctx.Done():
 		}
 	}
 }
