@@ -179,6 +179,106 @@ var testset = map[string]struct {
 			},
 		},
 	},
+	"overwrite_false_preserves_existing_tag": {
+		processorType: processorType,
+		processor: map[string]interface{}{
+			"value-names": []string{
+				`^/interfaces/interface\[name=(?P<iface>[^/]+)\]`,
+			},
+			"overwrite": false,
+		},
+		tests: []item{
+			{
+				input: []*formatters.EventMsg{
+					{
+						Values: map[string]interface{}{
+							"/interfaces/interface[name=eth1]/in-octets": int64(42),
+						},
+						Tags: map[string]string{
+							"iface": "original-eth0",
+						},
+					},
+				},
+				output: []*formatters.EventMsg{
+					{
+						Values: map[string]interface{}{
+							"/interfaces/interface[name=eth1]/in-octets": int64(42),
+						},
+						Tags: map[string]string{
+							"iface": "original-eth0",
+						},
+					},
+				},
+			},
+		},
+	},
+	"overwrite_true_replaces_existing_tag": {
+		processorType: processorType,
+		processor: map[string]interface{}{
+			"value-names": []string{
+				`^/interfaces/interface\[name=(?P<iface>[^/]+)\]`,
+			},
+			"overwrite": true,
+		},
+		tests: []item{
+			{
+				input: []*formatters.EventMsg{
+					{
+						Values: map[string]interface{}{
+							"/interfaces/interface[name=eth1]/in-octets": int64(42),
+						},
+						Tags: map[string]string{
+							"iface": "original-eth0",
+						},
+					},
+				},
+				output: []*formatters.EventMsg{
+					{
+						Values: map[string]interface{}{
+							"/interfaces/interface[name=eth1]/in-octets": int64(42),
+						},
+						Tags: map[string]string{
+							"iface": "eth1",
+						},
+					},
+				},
+			},
+		},
+	},
+	"overwrite_false_unrelated_key_matches_captured_value": {
+		processorType: processorType,
+		processor: map[string]interface{}{
+			"value-names": []string{
+				`^/interfaces/(?P<component>[a-z0-9]+)/in-octets$`,
+			},
+			"overwrite": false,
+		},
+		tests: []item{
+			{
+				input: []*formatters.EventMsg{
+					{
+						Values: map[string]interface{}{
+							"/interfaces/eth0/in-octets": int64(42),
+						},
+						Tags: map[string]string{
+							"eth0": "unrelated-value",
+						},
+					},
+				},
+				output: []*formatters.EventMsg{
+					{
+						Values: map[string]interface{}{
+							"/interfaces/eth0/in-octets": int64(42),
+						},
+						Tags: map[string]string{
+							"eth0":      "unrelated-value",
+							"component": "eth0",
+						},
+					},
+				},
+			},
+		},
+	},
 }
 
 func TestEventAddTag(t *testing.T) {
