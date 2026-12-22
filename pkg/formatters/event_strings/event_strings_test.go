@@ -9,6 +9,7 @@
 package event_strings
 
 import (
+	"maps"
 	"reflect"
 	"testing"
 
@@ -531,6 +532,22 @@ var testset = map[string]struct {
 	},
 }
 
+// cloneEvents copies the events, the processor changes its input in place.
+func cloneEvents(evs []*formatters.EventMsg) []*formatters.EventMsg {
+	result := make([]*formatters.EventMsg, 0, len(evs))
+	for _, ev := range evs {
+		if ev == nil {
+			result = append(result, nil)
+			continue
+		}
+		c := *ev
+		c.Tags = maps.Clone(ev.Tags)
+		c.Values = maps.Clone(ev.Values)
+		result = append(result, &c)
+	}
+	return result
+}
+
 func TestEventStrings(t *testing.T) {
 	for name, ts := range testset {
 		if pi, ok := formatters.EventProcessors[ts.processorType]; ok {
@@ -545,7 +562,7 @@ func TestEventStrings(t *testing.T) {
 			for i, item := range ts.tests {
 				t.Run(name, func(t *testing.T) {
 					t.Logf("running test item %d", i)
-					outs := p.Apply(item.input...)
+					outs := p.Apply(cloneEvents(item.input)...)
 					for j := range outs {
 						if !reflect.DeepEqual(outs[j], item.output[j]) {
 							t.Logf("failed at event strings, item %d, index %d", i, j)

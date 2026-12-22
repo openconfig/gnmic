@@ -10,6 +10,7 @@ package event_drop
 
 import (
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/openconfig/gnmic/pkg/formatters"
@@ -166,7 +167,8 @@ func TestEventDrop(t *testing.T) {
 			for i, item := range ts.tests {
 				t.Run(name, func(t *testing.T) {
 					t.Logf("running test item %d", i)
-					outs := p.Apply(item.input...)
+					// the processor filters its input slice in place
+					outs := p.Apply(slices.Clone(item.input)...)
 					if len(outs) != len(item.output) {
 						t.Logf("output length mismatch")
 						t.Fail()

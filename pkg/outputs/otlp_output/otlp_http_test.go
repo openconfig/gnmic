@@ -1121,6 +1121,8 @@ func TestSendBatch_ContextCancelledDuringRetryWait(t *testing.T) {
 		Values: map[string]interface{}{"value": int64(1)},
 	}}
 
+	failed := otlpNumberOfFailedEvents.WithLabelValues(name, "send_failed")
+	failedBefore := testutil.ToFloat64(failed)
 	start := time.Now()
 	o.sendBatch(ctx, events)
 	elapsed := time.Since(start)
@@ -1131,7 +1133,7 @@ func TestSendBatch_ContextCancelledDuringRetryWait(t *testing.T) {
 	// The cancelled batch was dropped — it must be counted as failed, not
 	// silently lost from the accounting.
 	require.Equal(t, float64(len(events)),
-		testutil.ToFloat64(otlpNumberOfFailedEvents.WithLabelValues(name, "send_failed")),
+		testutil.ToFloat64(failed)-failedBefore,
 		"batch dropped by cancellation must be counted as failed")
 }
 
@@ -1708,16 +1710,20 @@ func TestSendBatch_PartialSuccessCountsSent(t *testing.T) {
 			Values: map[string]interface{}{"b": int64(2)},
 		},
 	}
+	sent := otlpNumberOfSentEvents.WithLabelValues(name)
+	failed := otlpNumberOfFailedEvents.WithLabelValues(name, "send_failed")
+	rejected := otlpRejectedDataPoints.WithLabelValues(name)
+	sentBefore, failedBefore, rejectedBefore := testutil.ToFloat64(sent), testutil.ToFloat64(failed), testutil.ToFloat64(rejected)
 	o.sendBatch(context.Background(), events)
 
 	require.Equal(t, int32(1), hits.Load(), "partial success must not be retried")
 	require.Equal(t, float64(len(events)),
-		testutil.ToFloat64(otlpNumberOfSentEvents.WithLabelValues(name)),
+		testutil.ToFloat64(sent)-sentBefore,
 		"partially-successful batch must count as sent")
 	require.Equal(t, float64(0),
-		testutil.ToFloat64(otlpNumberOfFailedEvents.WithLabelValues(name, "send_failed")),
+		testutil.ToFloat64(failed)-failedBefore,
 		"partially-successful batch must not count as failed")
 	require.Equal(t, float64(2),
-		testutil.ToFloat64(otlpRejectedDataPoints.WithLabelValues(name)),
+		testutil.ToFloat64(rejected)-rejectedBefore,
 		"rejected points must be counted on the dedicated counter")
 }
