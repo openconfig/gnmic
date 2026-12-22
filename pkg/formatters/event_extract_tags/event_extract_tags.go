@@ -142,21 +142,20 @@ func (p *extractTags) addTags(e *formatters.EventMsg, re *regexp.Regexp, s strin
 		e.Tags = make(map[string]string)
 	}
 
-	matches := re.FindStringSubmatch(s)
-	p.Logger.Debug("regex matches", "matches", matches)
-	if len(matches) != len(re.SubexpNames()) {
+	idx := re.FindStringSubmatchIndex(s)
+	p.Logger.Debug("regex matches", "indices", idx)
+	subexpNames := re.SubexpNames()
+	if len(idx) != 2*len(subexpNames) {
 		return
 	}
-	for i, name := range re.SubexpNames() {
-		if i != 0 && name != "" {
-			p.Logger.Debug("adding extracted tag", "name", name, "value", matches[i])
-			if p.Overwrite {
-				e.Tags[name] = matches[i]
-				continue
-			}
-			if _, ok := e.Tags[name]; !ok {
-				e.Tags[name] = matches[i]
-			}
+	for i, name := range subexpNames {
+		if i == 0 || name == "" || idx[2*i] < 0 {
+			continue
+		}
+		val := s[idx[2*i]:idx[2*i+1]]
+		p.Logger.Debug("adding extracted tag", "name", name, "value", val)
+		if _, ok := e.Tags[name]; !ok || p.Overwrite {
+			e.Tags[name] = val
 		}
 	}
 }
