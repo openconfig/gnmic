@@ -62,6 +62,8 @@ outputs:
     max-retry: 2 
     # Kafka connection timeout
     timeout: 5s 
+    # string, kafka version, defaults to 2.5.0
+    kafka-version:
     # Wait time to reestablish the kafka producer connection after a failure
     recovery-wait-time: 10s 
     # Exported msg format, json, protojson, prototext, proto, event

@@ -7,6 +7,10 @@ tags:
 
 ### Unreleased
 
+- Outputs:
+
+    - Kafka: the default `kafka-version` is now `2.5.0`, matching the Kafka input. Previously the output inherited the Sarama client default. See [Kafka output](user_guide/outputs/kafka_output.md).
+
 - Subscriptions:
 
     - Support for the [gNMI Config Subscription extension](https://github.com/openconfig/reference/blob/master/rpc/gnmi/gnmi-config-subscriptions.md). Use `gnmic subscribe --config-only`, or `config-only: true` in a subscription config, to request configuration (writable) leaves only. With the `json` format, the target's `ConfigSubscriptionSyncDone` commit boundaries are shown in the response `extensions`.

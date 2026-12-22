@@ -46,11 +46,16 @@ const (
 	defaultAddress          = "localhost:9092"
 	outputType              = "kafka"
 	defaultCompressionCodec = sarama.CompressionNone
+	defaultKafkaVersionStr  = "2.5.0"
 
 	requiredAcksNoResponse   = "no-response"
 	requiredAcksWaitForLocal = "wait-for-local"
 	requiredAcksWaitForAll   = "wait-for-all"
 )
+
+// defaultKafkaVersion matches the Kafka input default so output and input
+// speak the same protocol unless kafka-version / version is set explicitly.
+var defaultKafkaVersion = sarama.V2_5_0_0
 
 var stringBuilderPool = sync.Pool{
 	New: func() any {
@@ -492,6 +497,9 @@ func (k *kafkaOutput) setDefaultsFor(cfg *config) error {
 	if cfg.Name == "" {
 		cfg.Name = "gnmic-" + uuid.New().String()
 	}
+	if cfg.KafkaVersion == "" {
+		cfg.KafkaVersion = defaultKafkaVersionStr
+	}
 	if cfg.SASL != nil {
 		cfg.SASL.Mechanism = strings.ToUpper(cfg.SASL.Mechanism)
 		switch cfg.SASL.Mechanism {
@@ -806,6 +814,8 @@ func (k *kafkaOutput) createConfigFor(c *config) (*sarama.Config, error) {
 		if err != nil {
 			return nil, err
 		}
+	} else {
+		cfg.Version = defaultKafkaVersion
 	}
 	// SASL_PLAINTEXT or SASL_SSL
 	if c.SASL != nil {

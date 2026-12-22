@@ -16,6 +16,7 @@ import (
 	"text/template"
 	"time"
 
+	"github.com/IBM/sarama"
 	"github.com/openconfig/gnmic/pkg/logging"
 	"github.com/openconfig/gnmic/pkg/outputs"
 	"github.com/zestor-dev/zestor/store"
@@ -97,6 +98,56 @@ func TestKafkaOutput_Validate(t *testing.T) {
 				t.Fatalf("unexpected error: %v", err)
 			}
 		})
+	}
+}
+
+func TestKafkaOutput_DefaultKafkaVersion(t *testing.T) {
+	k := &kafkaOutput{}
+	cfg := new(config)
+	if err := k.setDefaultsFor(cfg); err != nil {
+		t.Fatalf("setDefaultsFor: %v", err)
+	}
+	if cfg.KafkaVersion != defaultKafkaVersionStr {
+		t.Fatalf("KafkaVersion = %q, want %q", cfg.KafkaVersion, defaultKafkaVersionStr)
+	}
+	scfg, err := k.createConfigFor(cfg)
+	if err != nil {
+		t.Fatalf("createConfigFor: %v", err)
+	}
+	if scfg.Version != defaultKafkaVersion {
+		t.Fatalf("sarama Version = %s, want %s", scfg.Version, defaultKafkaVersion)
+	}
+	if scfg.Version != sarama.V2_5_0_0 {
+		t.Fatalf("sarama Version = %s, want %s", scfg.Version, sarama.V2_5_0_0)
+	}
+}
+
+func TestKafkaOutput_ExplicitKafkaVersion(t *testing.T) {
+	k := &kafkaOutput{}
+	cfg := &config{KafkaVersion: "2.1.0"}
+	if err := k.setDefaultsFor(cfg); err != nil {
+		t.Fatalf("setDefaultsFor: %v", err)
+	}
+	if cfg.KafkaVersion != "2.1.0" {
+		t.Fatalf("KafkaVersion = %q, want 2.1.0", cfg.KafkaVersion)
+	}
+	scfg, err := k.createConfigFor(cfg)
+	if err != nil {
+		t.Fatalf("createConfigFor: %v", err)
+	}
+	if scfg.Version != sarama.V2_1_0_0 {
+		t.Fatalf("sarama Version = %s, want %s", scfg.Version, sarama.V2_1_0_0)
+	}
+}
+
+func TestKafkaOutput_CreateConfigDefaultVersionWithoutString(t *testing.T) {
+	k := &kafkaOutput{}
+	scfg, err := k.createConfigFor(&config{Name: "k1"})
+	if err != nil {
+		t.Fatalf("createConfigFor: %v", err)
+	}
+	if scfg.Version != sarama.V2_5_0_0 {
+		t.Fatalf("sarama Version = %s, want %s", scfg.Version, sarama.V2_5_0_0)
 	}
 }
 
