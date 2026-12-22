@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/fullstorydev/grpcurl"
+	//lint:ignore SA1019 grpcurl still returns desc descriptors
 	"github.com/jhump/protoreflect/desc"
 	"github.com/openconfig/gnmi/proto/gnmi"
 	"github.com/openconfig/gnmi/proto/gnmi_ext"
