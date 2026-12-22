@@ -234,6 +234,11 @@ func validateSubscriptionsConfig(subs map[string]*types.SubscriptionConfig) erro
 	var hasOnce bool
 	var hasStream bool
 	for _, sc := range subs {
+		for _, et := range sc.ExtensionTags {
+			if err := et.Validate(); err != nil {
+				return fmt.Errorf("subscription %q: %w", sc.Name, err)
+			}
+		}
 		switch strings.ToUpper(sc.Mode) {
 		case "POLL":
 			hasPoll = true

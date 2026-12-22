@@ -10,6 +10,7 @@ package types
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -39,6 +40,60 @@ type SubscriptionConfig struct {
 	StreamSubscriptions []*SubscriptionConfig `mapstructure:"stream-subscriptions,omitempty" json:"stream-subscriptions,omitempty"`
 	Outputs             []string              `mapstructure:"outputs,omitempty" json:"outputs,omitempty"`
 	Depth               uint32                `mapstructure:"depth,omitempty" json:"depth,omitempty"`
+	// ExtensionTags turns fields of registered gNMI extensions found in the subscribe responses
+	// of this subscription into event tags.
+	ExtensionTags []*ExtensionTag `mapstructure:"extension-tags,omitempty" json:"extension-tags,omitempty"`
+}
+
+// ExtensionTag describes how to build an event tag from a field of a registered gNMI extension
+// that a target attaches to its subscribe responses, for example the Juniper telemetry header
+// (registered extension id 1, field 2 = the linecard the notification comes from).
+//
+// The extension payload is read as raw protobuf wire format, so no .proto file is needed. Only
+// top level varint and string fields are supported.
+type ExtensionTag struct {
+	// ID of the registered extension to read.
+	ID int32 `mapstructure:"id,omitempty" json:"id,omitempty"`
+	// Field is the protobuf field number inside the extension payload.
+	Field int32 `mapstructure:"field,omitempty" json:"field,omitempty"`
+	// Type of the field: "varint" (default, rendered as a decimal number) or "string".
+	Type string `mapstructure:"type,omitempty" json:"type,omitempty"`
+	// Tag is the name of the event tag to add.
+	Tag string `mapstructure:"tag,omitempty" json:"tag,omitempty"`
+	// Default is the tag value used when the extension is present but the field is not. Protobuf
+	// omits fields that hold their zero value, so for a varint this is usually "0". Without a
+	// default no tag is added in that case. No tag is added when the response has no such extension.
+	Default *string `mapstructure:"default,omitempty" json:"default,omitempty"`
+}
+
+const (
+	ExtensionTagTypeVarint = "varint"
+	ExtensionTagTypeString = "string"
+)
+
+// IsString reports whether the field is read as a string.
+func (e *ExtensionTag) IsString() bool {
+	return e.Type == ExtensionTagTypeString
+}
+
+// Validate checks the configuration of the extension tag.
+func (e *ExtensionTag) Validate() error {
+	if e.Tag == "" {
+		return errors.New("extension-tags: tag name is required")
+	}
+	if e.ID <= 0 {
+		return fmt.Errorf("extension-tags %q: id must be a positive registered extension id", e.Tag)
+	}
+	if e.Field <= 0 {
+		return fmt.Errorf("extension-tags %q: field must be a positive protobuf field number", e.Tag)
+	}
+	switch e.Type {
+	case "", ExtensionTagTypeVarint, ExtensionTagTypeString:
+		return nil
+	default:
+		return fmt.Errorf("extension-tags %q: unsupported type %q, expected %q or %q",
+			e.Tag, e.Type, ExtensionTagTypeVarint, ExtensionTagTypeString)
+	}
 }
 
 type HistoryConfig struct {
