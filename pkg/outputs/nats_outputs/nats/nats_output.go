@@ -76,8 +76,9 @@ type NatsOutput struct {
 	wg        *sync.WaitGroup
 	logger    *slog.Logger
 
-	reg   *prometheus.Registry
-	store store.Store[any]
+	reg        *prometheus.Registry
+	store      store.Store[any]
+	extDecoder *formatters.ExtensionDecoder
 }
 
 type dynConfig struct {
@@ -161,6 +162,7 @@ func (n *NatsOutput) Init(ctx context.Context, name string, cfg map[string]inter
 		}
 	}
 	n.store = options.Store
+	n.extDecoder = options.ExtensionDecoder
 	// set defaults
 	n.setDefaultsFor(newCfg)
 
@@ -186,8 +188,9 @@ func (n *NatsOutput) Init(ctx context.Context, name string, cfg map[string]inter
 	dc := new(dynConfig)
 
 	dc.mo = &formatters.MarshalOptions{
-		Format:     newCfg.Format,
-		OverrideTS: newCfg.OverrideTimestamps,
+		Format:           newCfg.Format,
+		OverrideTS:       newCfg.OverrideTimestamps,
+		ExtensionDecoder: n.extDecoder,
 	}
 	// initialize event processors
 	dc.evps, err = n.buildEventProcessors(n.logger, newCfg.EventProcessors)
@@ -308,8 +311,9 @@ func (n *NatsOutput) Update(ctx context.Context, cfg map[string]any) error {
 		targetTpl: targetTpl,
 		msgTpl:    msgTpl,
 		mo: &formatters.MarshalOptions{
-			Format:     newCfg.Format,
-			OverrideTS: newCfg.OverrideTimestamps,
+			Format:           newCfg.Format,
+			OverrideTS:       newCfg.OverrideTimestamps,
+			ExtensionDecoder: n.extDecoder,
 		},
 	}
 

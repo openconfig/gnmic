@@ -39,6 +39,7 @@ func (a *App) InitOutput(ctx context.Context, name string, tcs map[string]*types
 						outputs.WithName(a.Config.InstanceName),
 						outputs.WithClusterName(a.Config.ClusterName),
 						outputs.WithConfigStore(a.Store),
+						outputs.WithExtensionDecoder(a.extDecoder),
 					)
 					if err != nil {
 						logging.LogErrUnlessCanceled(a.Logger, err, "failed to init output", "type", outType)

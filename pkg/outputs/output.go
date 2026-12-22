@@ -291,9 +291,10 @@ func marshalSplit(pmsg protoreflect.ProtoMessage, meta map[string]string, mo *fo
 	}
 	switch msg := pmsg.(type) {
 	case *gnmi.SubscribeResponse:
-		switch msg.GetResponse().(type) {
-		case *gnmi.SubscribeResponse_Update:
-			events, decodeErr := formatters.ResponseToEventMsgs(subscriptionName, msg, meta, evps...)
+		_, isUpdate := msg.GetResponse().(*gnmi.SubscribeResponse_Update)
+		switch {
+		case isUpdate || len(msg.GetExtension()) > 0:
+			events, decodeErr := mo.SubscribeResponseToEventMsgs(subscriptionName, msg, meta, evps...)
 			numEvents := len(events)
 			if numEvents == 0 {
 				return nil, decodeErr

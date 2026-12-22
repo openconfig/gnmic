@@ -215,6 +215,10 @@ func (a *App) readConfigs() error {
 	if err != nil {
 		return fmt.Errorf("failed reading event processors config: %v", err)
 	}
+	a.extDecoder, err = formatters.NewExtensionDecoder(a.Config.ProtoDir, a.Config.ProtoFile, a.Config.RegisteredExtensions)
+	if err != nil {
+		return fmt.Errorf("failed loading registered extensions: %v", err)
+	}
 	_, err = a.LoadProtoFiles()
 	if err != nil {
 		return fmt.Errorf("failed loading proto files: %v", err)
@@ -459,6 +463,7 @@ func (a *App) handlePolledSubscriptions() error {
 		Indent:           "  ",
 		Format:           a.Config.Format,
 		CalculateLatency: a.Config.GlobalFlags.CalculateLatency,
+		ExtensionDecoder: a.extDecoder,
 	}
 	// handle initial responses if updates-only is not set
 	if !a.Config.SubscribeUpdatesOnly {

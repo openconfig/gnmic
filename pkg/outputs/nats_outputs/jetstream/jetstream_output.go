@@ -120,8 +120,9 @@ type jetstreamOutput struct {
 	// metrics registry
 	reg *prometheus.Registry
 	// config store
-	store  store.Store[any]
-	logger *slog.Logger
+	store      store.Store[any]
+	extDecoder *formatters.ExtensionDecoder
+	logger     *slog.Logger
 
 	closeOnce sync.Once
 	closeSig  chan struct{}
@@ -163,6 +164,7 @@ func (n *jetstreamOutput) Init(ctx context.Context, name string, cfg map[string]
 	}
 
 	n.store = options.Store
+	n.extDecoder = options.ExtensionDecoder
 
 	// set defaults
 	err = n.setDefaultsFor(ncfg)
@@ -193,8 +195,9 @@ func (n *jetstreamOutput) Init(ctx context.Context, name string, cfg map[string]
 	dc.evps = evps
 
 	dc.mo = &formatters.MarshalOptions{
-		Format:     ncfg.Format,
-		OverrideTS: ncfg.OverrideTimestamps,
+		Format:           ncfg.Format,
+		OverrideTS:       ncfg.OverrideTimestamps,
+		ExtensionDecoder: n.extDecoder,
 	}
 	if ncfg.TargetTemplate == "" {
 		dc.targetTpl = outputs.DefaultTargetTemplate
@@ -353,8 +356,9 @@ func (n *jetstreamOutput) Update(ctx context.Context, cfg map[string]any) error 
 		targetTpl: targetTpl,
 		msgTpl:    msgTpl,
 		mo: &formatters.MarshalOptions{
-			Format:     newCfg.Format,
-			OverrideTS: newCfg.OverrideTimestamps,
+			Format:           newCfg.Format,
+			OverrideTS:       newCfg.OverrideTimestamps,
+			ExtensionDecoder: n.extDecoder,
 		},
 	}
 

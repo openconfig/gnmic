@@ -57,7 +57,7 @@ func (s *event) Hash() (uint32, error) { return 0, errors.New("not hashable") }
 
 // *event implements the starlark.HasAttrs interface.
 func (s *event) AttrNames() []string {
-	return []string{"name", "timestamp", "tags", "values", "deletes"}
+	return []string{"name", "timestamp", "tags", "values", "deletes", "extensions"}
 }
 
 // *event implements the starlark.HasAttrs interface.
@@ -73,6 +73,8 @@ func (s *event) Attr(name string) (starlark.Value, error) {
 		return s.Values(), nil
 	case "deletes":
 		return s.Deletes(), nil
+	case "extensions":
+		return s.Extensions()
 	default:
 		// Returning nil, nil indicates "no such field or method"
 		return nil, nil
@@ -128,6 +130,11 @@ func (s *event) Deletes() starlark.Value {
 		result.Append(v)
 	}
 	return result
+}
+
+// Extensions returns a copy of the event extensions, they are read-only.
+func (s *event) Extensions() (starlark.Value, error) {
+	return toStarlarkValue(s.ev.Extensions)
 }
 
 func (s *event) Timestamp() starlark.Int {
@@ -368,10 +375,11 @@ func copyEvent(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwa
 	}
 	dup := &event{
 		ev: &formatters.EventMsg{
-			Name:      sm.ev.Name,
-			Timestamp: sm.ev.Timestamp,
-			Tags:      tags,
-			Values:    values,
+			Name:       sm.ev.Name,
+			Timestamp:  sm.ev.Timestamp,
+			Tags:       tags,
+			Values:     values,
+			Extensions: sm.ev.Extensions,
 		},
 	}
 

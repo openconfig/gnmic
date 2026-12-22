@@ -84,12 +84,13 @@ type kafkaOutput struct {
 	msgChan *atomic.Pointer[chan *outputs.ProtoMsg]
 	wg      *sync.WaitGroup
 
-	rootCtx   context.Context
-	cancelFn  context.CancelFunc
-	reg       *prometheus.Registry
-	store     store.Store[any]
-	closeOnce sync.Once
-	closeSig  chan struct{}
+	rootCtx    context.Context
+	cancelFn   context.CancelFunc
+	reg        *prometheus.Registry
+	store      store.Store[any]
+	extDecoder *formatters.ExtensionDecoder
+	closeOnce  sync.Once
+	closeSig   chan struct{}
 }
 
 type dynConfig struct {
@@ -235,6 +236,7 @@ func (k *kafkaOutput) Init(ctx context.Context, name string, cfg map[string]inte
 	}
 
 	k.store = options.Store
+	k.extDecoder = options.ExtensionDecoder
 	k.logger = outputs.BindLogger(options.Logger, outputType, newCfg.Name)
 	pkgutils.SetSaramaLoggerOnce(k.logger, slog.LevelWarn)
 
@@ -280,8 +282,9 @@ func (k *kafkaOutput) Init(ctx context.Context, name string, cfg map[string]inte
 	}
 
 	dc.mo = &formatters.MarshalOptions{
-		Format:     newCfg.Format,
-		OverrideTS: newCfg.OverrideTimestamps,
+		Format:           newCfg.Format,
+		OverrideTS:       newCfg.OverrideTimestamps,
+		ExtensionDecoder: k.extDecoder,
 	}
 
 	dc.headerTpls, err = buildKafkaHeaders(newCfg.AddHeaders)
@@ -376,8 +379,9 @@ func (k *kafkaOutput) Update(ctx context.Context, cfg map[string]any) error {
 		targetTpl: targetTpl,
 		msgTpl:    msgTpl,
 		mo: &formatters.MarshalOptions{
-			Format:     newCfg.Format,
-			OverrideTS: newCfg.OverrideTimestamps,
+			Format:           newCfg.Format,
+			OverrideTS:       newCfg.OverrideTimestamps,
+			ExtensionDecoder: k.extDecoder,
 		},
 	}
 
