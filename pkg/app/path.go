@@ -80,6 +80,12 @@ func yangStatus(n yang.Node) string {
 		status = n.Status
 	case *yang.AnyData:
 		status = n.Status
+	case *yang.RPC:
+		status = n.Status
+	case *yang.Notification:
+		status = n.Status
+	case *yang.Action:
+		status = n.Status
 	}
 	if status == nil {
 		return "current"

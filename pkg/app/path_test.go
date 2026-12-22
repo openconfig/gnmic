@@ -189,21 +189,47 @@ const statusModule = `module demo {
     container stats {
       uses counters;
     }
+    action reset {
+      status deprecated;
+      input { leaf delay { type uint32; } }
+    }
+    notification overheat {
+      status obsolete;
+      leaf temperature { type int32; }
+    }
+  }
+  rpc reboot {
+    status obsolete;
+    input { leaf delay { type uint32; } }
+  }
+  rpc ping {
+    input { leaf destination { type string; } }
+  }
+  notification link-down {
+    status deprecated;
+    leaf if-name { type string; }
   }
 }`
 
 func TestGeneratePathStatus(t *testing.T) {
 	got := generateTestPaths(t, statusModule)
 	want := map[string]string{
-		"/system":                   "",
-		"/system/name":              "",
-		"/system/mode":              "",
-		"/system/bluetooth":         "obsolete",
-		"/system/bluetooth/passkey": "obsolete",
-		"/system/bluetooth/pairing": "obsolete",
-		"/system/motd":              "deprecated",
-		"/system/stats":             "",
-		"/system/stats/drops":       "deprecated",
+		"/system":                      "",
+		"/system/name":                 "",
+		"/system/mode":                 "",
+		"/system/bluetooth":            "obsolete",
+		"/system/bluetooth/passkey":    "obsolete",
+		"/system/bluetooth/pairing":    "obsolete",
+		"/system/motd":                 "deprecated",
+		"/system/stats":                "",
+		"/system/stats/drops":          "deprecated",
+		"/system/reset":                "deprecated",
+		"/system/overheat":             "obsolete",
+		"/system/overheat/temperature": "obsolete",
+		"/reboot":                      "obsolete",
+		"/ping":                        "",
+		"/link-down":                   "deprecated",
+		"/link-down/if-name":           "deprecated",
 	}
 	if len(got) != len(want) {
 		t.Fatalf("got %d paths, want %d: %v", len(got), len(want), got)
