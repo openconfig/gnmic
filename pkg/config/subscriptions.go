@@ -114,6 +114,7 @@ func (c *Config) subscriptionConfigFromFlags(cmd *cobra.Command) (map[string]*ty
 	}
 	sub.SuppressRedundant = c.LocalFlags.SubscribeSuppressRedundant
 	sub.UpdatesOnly = c.LocalFlags.SubscribeUpdatesOnly
+	sub.ConfigOnly = c.LocalFlags.SubscribeConfigOnly
 	sub.Models = c.LocalFlags.SubscribeModel
 	if flagIsSet(cmd, "history-snapshot") {
 		snapshot, err := time.Parse(time.RFC3339Nano, c.LocalFlags.SubscribeHistorySnapshot)
@@ -187,6 +188,9 @@ func (c *Config) setSubscriptionFieldsFromFlags(sub *types.SubscriptionConfig, c
 	}
 	if flagIsSet(cmd, "depth") {
 		sub.Depth = c.LocalFlags.SubscribeDepth
+	}
+	if flagIsSet(cmd, "config-only") {
+		sub.ConfigOnly = c.LocalFlags.SubscribeConfigOnly
 	}
 	if sub.History == nil && flagIsSet(cmd, "history-snapshot") {
 		snapshot, err := time.Parse(time.RFC3339Nano, c.LocalFlags.SubscribeHistorySnapshot)

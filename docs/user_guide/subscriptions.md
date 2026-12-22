@@ -111,6 +111,11 @@ subscriptions:
       end:
     # uint32, depth value as per: https://github.com/openconfig/reference/blob/master/rpc/gnmi/gnmi-depth.md
     depth: 0
+    # boolean, if true, the Config Subscription extension is added to the SubscribeRequest,
+    # requesting only configuration (writable) leaves from the target.
+    # as per: https://github.com/openconfig/reference/blob/master/rpc/gnmi/gnmi-config-subscriptions.md
+    # it applies to the whole SubscribeRequest
+    config-only: false
 ```
 
 #### Subscription config to gNMI SubscribeRequest
@@ -208,6 +213,45 @@ Each path under each stream-subscriptions will result in a separate [`Subscripti
         mode: ON_CHANGE
       }
       encoding: BYTES
+    }
+    ```
+
+##### A stream/on-change config subscription
+
+The [Config Subscription extension](https://github.com/openconfig/reference/blob/master/rpc/gnmi/gnmi-config-subscriptions.md) asks the target to stream configuration (writable) leaves only.
+
+=== "YAML"
+    ```yaml
+    subscriptions:
+      interfaces_config:
+        paths:
+          - "openconfig-interfaces:/interfaces"
+        stream-mode: on-change
+        config-only: true
+    ```
+=== "CLI"
+    ```shell
+    gnmic sub --path openconfig-interfaces:/interfaces \
+              --stream-mode on-change \
+              --config-only
+    ```
+=== "PROTOTEXT"
+    ```text
+    subscribe: {
+      subscription: {
+        path: {
+          origin: "openconfig-interfaces"
+          elem: {
+            name: "interfaces"
+          }
+        }
+        mode: ON_CHANGE
+      }
+    }
+    extension: {
+      config_subscription: {
+        start: {}
+      }
     }
     ```
 

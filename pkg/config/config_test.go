@@ -1444,6 +1444,74 @@ subscriptions:
 	}
 }
 
+func TestSubscriptionConfigOnly(t *testing.T) {
+	newCmd := func(set bool) *cobra.Command {
+		cmd := &cobra.Command{Use: "subscribe"}
+		cmd.Flags().Bool("config-only", false, "")
+		if set {
+			if err := cmd.Flags().Set("config-only", "true"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return cmd
+	}
+
+	t.Run("from flags", func(t *testing.T) {
+		c := New()
+		c.Subscriptions = make(map[string]*types.SubscriptionConfig)
+		c.SubscribePath = []string{"/interfaces"}
+		c.SubscribeConfigOnly = true
+		subs, err := c.GetSubscriptions(newCmd(true))
+		if err != nil {
+			t.Fatalf("GetSubscriptions() failed: %v", err)
+		}
+		if len(subs) != 1 {
+			t.Fatalf("subscriptions len = %d, want 1", len(subs))
+		}
+		for _, sub := range subs {
+			if !sub.ConfigOnly {
+				t.Fatalf("ConfigOnly = false, want true: %+v", sub)
+			}
+		}
+	})
+
+	fileConfig := `
+subscriptions:
+  cfg:
+    paths: [/interfaces]
+    config-only: true
+  oper:
+    paths: [/interfaces]
+`
+	t.Run("from file", func(t *testing.T) {
+		c := newConfigFromYAML(t, fileConfig)
+		subs, err := c.GetSubscriptions(newCmd(false))
+		if err != nil {
+			t.Fatalf("GetSubscriptions() failed: %v", err)
+		}
+		if !subs["cfg"].ConfigOnly {
+			t.Errorf("cfg: ConfigOnly = false, want true")
+		}
+		if subs["oper"].ConfigOnly {
+			t.Errorf("oper: ConfigOnly = true, want false")
+		}
+	})
+
+	t.Run("flag applies to file subscriptions", func(t *testing.T) {
+		c := newConfigFromYAML(t, fileConfig)
+		c.SubscribeConfigOnly = true
+		subs, err := c.GetSubscriptions(newCmd(true))
+		if err != nil {
+			t.Fatalf("GetSubscriptions() failed: %v", err)
+		}
+		for name, sub := range subs {
+			if !sub.ConfigOnly {
+				t.Errorf("%s: ConfigOnly = false, want true", name)
+			}
+		}
+	})
+}
+
 func TestTargetsHelpers(t *testing.T) {
 	c := New()
 	c.Targets = map[string]*types.TargetConfig{

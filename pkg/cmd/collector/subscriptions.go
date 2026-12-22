@@ -306,6 +306,7 @@ func formatSubscriptionConfigVertical(prefix string, cfg *types.SubscriptionConf
 		{prefix + "Models", formatValue(cfg.Models)},
 		{prefix + "QoS", formatValue(cfg.Qos)},
 		{prefix + "Depth", formatValue(cfg.Depth)},
+		{prefix + "Config Only", fmt.Sprintf("%t", cfg.ConfigOnly)},
 		{prefix + "Suppress Redundant", fmt.Sprintf("%t", cfg.SuppressRedundant)},
 		{prefix + "Updates Only", fmt.Sprintf("%t", cfg.UpdatesOnly)},
 	}

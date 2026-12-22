@@ -152,6 +152,12 @@ func SubscribeRequestsEqual(req1, req2 *gnmi.SubscribeRequest) bool {
 			default:
 				return false
 			}
+		case *gnmi_ext.Extension_ConfigSubscription:
+			switch req2.GetExtension()[i].Ext.(type) {
+			case *gnmi_ext.Extension_ConfigSubscription:
+			default:
+				return false
+			}
 		}
 	}
 	switch req1.Request.(type) {

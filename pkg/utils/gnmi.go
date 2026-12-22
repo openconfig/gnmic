@@ -136,6 +136,9 @@ func ValidateSubscriptionConfig(sc *types.SubscriptionConfig) error {
 		if scs.Qos != nil {
 			return fmt.Errorf("%w: subscription %s/%d: 'qos' attribute cannot be set", ErrConfig, sc.Name, i)
 		}
+		if scs.ConfigOnly {
+			return fmt.Errorf("%w: subscription %s/%d: 'config-only' attribute cannot be set", ErrConfig, sc.Name, i)
+		}
 		if len(scs.Paths) == 0 {
 			return fmt.Errorf("%w: missing path(s) in subscription %s/%d", ErrConfig, sc.Name, i)
 		}
@@ -282,6 +285,10 @@ func SubscriptionOpts(sc *types.SubscriptionConfig, tc *types.TargetConfig, defa
 	// Depth extension
 	if sc.Depth > 0 {
 		gnmiOpts = append(gnmiOpts, api.Extension_Depth(sc.Depth))
+	}
+	// Config Subscription extension
+	if sc.ConfigOnly {
+		gnmiOpts = append(gnmiOpts, api.Extension_ConfigSubscriptionStart())
 	}
 	return gnmiOpts, nil
 }

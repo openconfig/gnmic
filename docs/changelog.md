@@ -5,6 +5,12 @@ tags:
 
 ## Changelog
 
+### Unreleased
+
+- Subscriptions:
+
+    - Support for the [gNMI Config Subscription extension](https://github.com/openconfig/reference/blob/master/rpc/gnmi/gnmi-config-subscriptions.md). Use `gnmic subscribe --config-only`, or `config-only: true` in a subscription config, to request configuration (writable) leaves only. With the `json` format, the target's `ConfigSubscriptionSyncDone` commit boundaries are shown in the response `extensions`.
+
 ### v0.50.0 - 20 November 2026
 
 - Collector mode:
