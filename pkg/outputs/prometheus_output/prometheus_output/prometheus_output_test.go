@@ -6,8 +6,10 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -557,5 +559,132 @@ func TestUpdateExportTimestampsToggle(t *testing.T) {
 	time.Sleep(150 * time.Millisecond)
 	if got := collectMetrics(p); len(got) != 0 {
 		t.Fatalf("expected all metrics to expire, got %d", len(got))
+	}
+}
+
+func TestUpdateConcurrentServiceRegistrationWithLock(t *testing.T) {
+	var lockAcquires atomic.Int32
+	var registrations atomic.Int32
+	lockReady := make(chan struct{})
+	regReady := make(chan struct{})
+	var lockOnce, regOnce sync.Once
+
+	mockConsul := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/v1/agent/self":
+			_, _ = w.Write([]byte(`{"Config":{}}`))
+		case r.URL.Path == "/v1/session/create":
+			_, _ = w.Write([]byte(`{"ID":"test-session"}`))
+		case strings.HasPrefix(r.URL.Path, "/v1/session/renew/"):
+			_, _ = w.Write([]byte(`[{"ID":"test-session","TTL":"10s"}]`))
+		case strings.HasPrefix(r.URL.Path, "/v1/session/destroy/"):
+			_, _ = w.Write([]byte(`true`))
+		case strings.HasPrefix(r.URL.Path, "/v1/kv/"):
+			if r.Method == http.MethodPut {
+				lockAcquires.Add(1)
+				lockOnce.Do(func() { close(lockReady) })
+			}
+			_, _ = w.Write([]byte(`true`))
+		case r.URL.Path == "/v1/agent/service/register":
+			registrations.Add(1)
+			regOnce.Do(func() { close(regReady) })
+			_, _ = w.Write([]byte(`{}`))
+		case strings.HasPrefix(r.URL.Path, "/v1/agent/service/deregister/"):
+			_, _ = w.Write([]byte(`{}`))
+		case strings.HasPrefix(r.URL.Path, "/v1/agent/check/update/"):
+			_, _ = w.Write([]byte(`{}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer mockConsul.Close()
+
+	consulAddr := strings.TrimPrefix(mockConsul.URL, "http://")
+	ctx := context.Background()
+	p := &prometheusOutput{}
+	err := p.Init(ctx, "test-prom-lock", map[string]any{
+		"listen": "127.0.0.1:0",
+		"service-registration": map[string]any{
+			"address":  consulAddr,
+			"name":     "svc-init",
+			"use-lock": true,
+		},
+	}, outputs.WithConfigStore(gomap.NewMemStore(store.StoreOptions[any]{})))
+	if err != nil {
+		t.Fatalf("Init failed: %v", err)
+	}
+	defer p.Close()
+
+	select {
+	case <-lockReady:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for initial Consul lock acquisition")
+	}
+	select {
+	case <-regReady:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for initial Consul service registration")
+	}
+
+	const workers = 4
+	const iters = 5
+	var wg sync.WaitGroup
+	errCh := make(chan error, workers*iters)
+	for g := 0; g < workers; g++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for i := 0; i < iters; i++ {
+				if err := p.Update(ctx, map[string]any{
+					"listen": "127.0.0.1:0",
+					"service-registration": map[string]any{
+						"address":  consulAddr,
+						"name":     fmt.Sprintf("svc-%d-%d", id, i),
+						"use-lock": true,
+					},
+				}); err != nil {
+					errCh <- err
+					return
+				}
+			}
+		}(g)
+	}
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		t.Fatalf("concurrent Update failed: %v", err)
+	}
+
+	// Remove service-registration and re-enable it with use-lock: true.
+	if err := p.Update(ctx, map[string]any{
+		"listen": "127.0.0.1:0",
+	}); err != nil {
+		t.Fatalf("Update removing service-registration failed: %v", err)
+	}
+	beforeReg := registrations.Load()
+	if err := p.Update(ctx, map[string]any{
+		"listen": "127.0.0.1:0",
+		"service-registration": map[string]any{
+			"address":  consulAddr,
+			"name":     "svc-final",
+			"use-lock": true,
+		},
+	}); err != nil {
+		t.Fatalf("Update re-adding service-registration failed: %v", err)
+	}
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if registrations.Load() > beforeReg {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if registrations.Load() <= beforeReg {
+		t.Fatalf("expected re-enabled service registration to register with mock Consul")
+	}
+	if lockAcquires.Load() < 2 {
+		t.Fatalf("expected multiple lock acquisitions across updates, got %d", lockAcquires.Load())
 	}
 }

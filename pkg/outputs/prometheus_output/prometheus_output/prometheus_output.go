@@ -73,6 +73,7 @@ type prometheusOutput struct {
 	wg     *sync.WaitGroup
 	server *http.Server
 
+	updateMu sync.Mutex
 	sync.Mutex
 	entries map[uint64]*promcom.PromMetric
 
@@ -156,7 +157,8 @@ func (p *prometheusOutput) init() {
 
 func (p *prometheusOutput) Init(ctx context.Context, name string, cfg map[string]any, opts ...outputs.Option) error {
 	p.init() // init struct fields
-	p.runCtx, p.runCfn = context.WithCancel(ctx)
+	runCtx, runCfn := context.WithCancel(ctx)
+	p.runCtx, p.runCfn = runCtx, runCfn
 	newCfg := new(config)
 	err := outputs.DecodeConfig(cfg, newCfg)
 	if err != nil {
@@ -266,15 +268,15 @@ func (p *prometheusOutput) Init(ctx context.Context, name string, cfg map[string
 	// start worker
 	p.wg.Add(newCfg.NumWorkers)
 	for i := 0; i < newCfg.NumWorkers; i++ {
-		go p.worker(p.runCtx, msgChan, eventChan)
+		go p.worker(runCtx, msgChan, eventChan)
 	}
 
 	if newCfg.CacheConfig == nil {
 		p.wg.Add(1)
-		go func() {
+		go func(ctx context.Context) {
 			defer p.wg.Done()
-			p.expireMetricsPeriodic(p.runCtx)
-		}()
+			p.expireMetricsPeriodic(ctx)
+		}(runCtx)
 	}
 
 	p.wg.Add(1)
@@ -286,7 +288,7 @@ func (p *prometheusOutput) Init(ctx context.Context, name string, cfg map[string
 			p.logger.Error("prometheus server error", "err", err)
 		}
 	}()
-	go p.registerService(p.runCtx)
+	go p.registerService(runCtx)
 	p.logger.Info("initialized prometheus output", slog.Any("config", p.String()))
 	return nil
 }
@@ -309,6 +311,9 @@ func (p *prometheusOutput) Validate(cfg map[string]any) error {
 }
 
 func (p *prometheusOutput) Update(ctx context.Context, cfg map[string]any) error {
+	p.updateMu.Lock()
+	defer p.updateMu.Unlock()
+
 	// decode new config
 	newCfg := new(config)
 	if err := outputs.DecodeConfig(cfg, newCfg); err != nil {
@@ -318,9 +323,10 @@ func (p *prometheusOutput) Update(ctx context.Context, cfg map[string]any) error
 	currCfg := p.cfg.Load()
 	dc := new(dynConfig)
 	// apply defaults and derived fields for the new config
-	tmp := *newCfg    // copy for mutation
+	tmp := *newCfg      // copy for mutation
 	if currCfg != nil { // init name and service registration name, id and tags
 		tmp.Name = currCfg.Name
+		tmp.clusterName = currCfg.clusterName
 		if tmp.ServiceRegistration != nil {
 			if tmp.ServiceRegistration.Name == "" {
 				if currCfg.ServiceRegistration != nil && currCfg.ServiceRegistration.Name != "" {
@@ -350,7 +356,7 @@ func (p *prometheusOutput) Update(ctx context.Context, cfg map[string]any) error
 	// event processors
 	var err error
 	prevDC := p.dynCfg.Load()
-	if slices.Compare(currCfg.EventProcessors, newCfg.EventProcessors) != 0 {
+	if currCfg == nil || slices.Compare(currCfg.EventProcessors, newCfg.EventProcessors) != 0 {
 		dc.evps, err = p.buildEventProcessors(&tmp)
 		if err != nil {
 			return err
@@ -371,7 +377,10 @@ func (p *prometheusOutput) Update(ctx context.Context, cfg map[string]any) error
 	p.dynCfg.Store(dc)
 
 	// rebuild http objects if needed
-	rebuildHTTPServer := p.needHTTPRebuild(currCfg, &tmp)
+	p.Lock()
+	hasServer := p.server != nil
+	p.Unlock()
+	rebuildHTTPServer := p.needHTTPRebuild(currCfg, &tmp, hasServer)
 	var newMux *http.ServeMux
 	if rebuildHTTPServer {
 		reg := prometheus.NewRegistry()
@@ -433,7 +442,8 @@ func (p *prometheusOutput) Update(ctx context.Context, cfg map[string]any) error
 	}
 
 	// create a new worker ctx
-	p.runCtx, p.runCfn = context.WithCancel(ctx)
+	runCtx, runCfn := context.WithCancel(ctx)
+	p.runCtx, p.runCfn = runCtx, runCfn
 	p.Unlock()
 
 	// Start/Restart components that changed
@@ -467,7 +477,7 @@ func (p *prometheusOutput) Update(ctx context.Context, cfg map[string]any) error
 	// 1. Start new workers so new channels have consumers immediately.
 	p.wg.Add(tmp.NumWorkers)
 	for i := 0; i < tmp.NumWorkers; i++ {
-		go p.worker(p.runCtx, newMsgChan, newEventChan)
+		go p.worker(runCtx, newMsgChan, newEventChan)
 	}
 	// 2. Drain buffered messages from old channels into new ones.
 	//    Old workers may still be running and consuming from old channels
@@ -484,14 +494,14 @@ func (p *prometheusOutput) Update(ctx context.Context, cfg map[string]any) error
 
 	if tmp.CacheConfig == nil {
 		p.wg.Add(1)
-		go func() {
+		go func(ctx context.Context) {
 			defer p.wg.Done()
-			p.expireMetricsPeriodic(p.runCtx)
-		}()
+			p.expireMetricsPeriodic(ctx)
+		}(runCtx)
 	}
 
 	// restart service registration
-	go p.registerService(p.runCtx)
+	go p.registerService(runCtx)
 
 	p.logger.Info("updated prometheus output", slog.Any("config", p.String()))
 	return nil
@@ -521,8 +531,8 @@ func (p *prometheusOutput) UpdateProcessor(name string, pcfg map[string]any) err
 	return nil
 }
 
-func (p *prometheusOutput) needHTTPRebuild(old, new *config) bool {
-	if p.server == nil || old == nil || new == nil {
+func (p *prometheusOutput) needHTTPRebuild(old, new *config, hasServer bool) bool {
+	if !hasServer || old == nil || new == nil {
 		return true
 	}
 	return old.Listen != new.Listen ||
@@ -595,6 +605,7 @@ func (p *prometheusOutput) Close() error {
 	consulClient := p.consulClient
 	gnmiCache := p.gnmiCache
 	server := p.server
+	runCfn := p.runCfn
 	cfg := p.cfg.Load()
 	p.Unlock()
 
@@ -609,8 +620,8 @@ func (p *prometheusOutput) Close() error {
 			}
 		}
 	}
-	if p.runCfn != nil {
-		p.runCfn()
+	if runCfn != nil {
+		runCfn()
 	}
 	if gnmiCache != nil {
 		gnmiCache.Stop()

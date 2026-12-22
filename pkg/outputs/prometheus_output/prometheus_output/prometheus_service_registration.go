@@ -15,11 +15,11 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/hashicorp/consul/api"
 
-	"github.com/openconfig/gnmic/pkg/lockers"
 	"github.com/openconfig/gnmic/pkg/logging"
 )
 
@@ -58,7 +58,11 @@ func (p *prometheusOutput) registerService(ctx context.Context) {
 	if cfg.ServiceRegistration == nil {
 		return
 	}
+	var loopCancel context.CancelFunc
 	defer func() {
+		if loopCancel != nil {
+			loopCancel()
+		}
 		p.logger.Info("deregistering service", "service", cfg.ServiceRegistration.Name)
 	}()
 	p.logger.Info("registering service", "service", cfg.ServiceRegistration.Name)
@@ -75,13 +79,16 @@ func (p *prometheusOutput) registerService(ctx context.Context) {
 			Password: cfg.ServiceRegistration.Password,
 		}
 	}
-	doneCh := make(chan struct{})
+	var doneCh <-chan struct{}
 	var client *api.Client
 INITCONSUL:
+	if loopCancel != nil {
+		loopCancel()
+		loopCancel = nil
+	}
 	if ctx.Err() != nil {
 		if errors.Is(ctx.Err(), context.Canceled) {
 			logging.LogErrUnlessCanceled(p.logger, ctx.Err(), "context canceled")
-			close(doneCh)
 			if client != nil {
 				err = client.Agent().ServiceDeregister(cfg.ServiceRegistration.id)
 				if err != nil {
@@ -94,7 +101,10 @@ INITCONSUL:
 	client, err = api.NewClient(clientConfig)
 	if err != nil {
 		p.logger.Warn("failed to connect to consul", "err", err)
-		time.Sleep(1 * time.Second)
+		select {
+		case <-ctx.Done():
+		case <-time.After(1 * time.Second):
+		}
 		goto INITCONSUL
 	}
 	p.Lock()
@@ -103,21 +113,28 @@ INITCONSUL:
 	self, err := client.Agent().Self()
 	if err != nil {
 		p.logger.Warn("failed to connect to consul", "err", err)
-		time.Sleep(1 * time.Second)
+		select {
+		case <-ctx.Done():
+		case <-time.After(1 * time.Second):
+		}
 		goto INITCONSUL
 	}
-	if cfg, ok := self["Config"]; ok {
-		b, _ := json.Marshal(cfg)
+	if consulCfg, ok := self["Config"]; ok {
+		b, _ := json.Marshal(consulCfg)
 		p.logger.Debug("consul agent config", "config", string(b))
 	}
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
+	var loopCtx context.Context
+	loopCtx, loopCancel = context.WithCancel(ctx)
+	doneCh = nil
 
 	if cfg.ServiceRegistration.UseLock {
-		doneCh, err = p.acquireAndKeepLock(ctx, "gnmic/"+cfg.clusterName+"/prometheus-output", []byte(cfg.ServiceRegistration.id))
+		doneCh, err = p.acquireAndKeepLock(loopCtx, client, cfg.ServiceRegistration.CheckInterval, "gnmic/"+cfg.clusterName+"/prometheus-output", []byte(cfg.ServiceRegistration.id))
 		if err != nil {
 			p.logger.Warn("failed to acquire lock", "err", err)
-			time.Sleep(1 * time.Second)
+			select {
+			case <-ctx.Done():
+			case <-time.After(1 * time.Second):
+			}
 			goto INITCONSUL
 		}
 	}
@@ -151,6 +168,7 @@ INITCONSUL:
 	p.logger.Debug("registering service", "spec", string(b))
 	err = client.Agent().ServiceRegister(service)
 	if err != nil {
+		loopCancel()
 		p.logger.Error("failed to register service in consul", "err", err)
 		return
 	}
@@ -211,42 +229,43 @@ func (p *prometheusOutput) setServiceRegistrationDefaults(c *config) {
 	}
 }
 
-func (p *prometheusOutput) acquireLock(ctx context.Context, key string, val []byte) (string, error) {
-	cfg := p.cfg.Load()
-	if cfg == nil {
-		return "", fmt.Errorf("config not found")
-	}
+func (p *prometheusOutput) acquireLock(ctx context.Context, client *api.Client, checkInterval time.Duration, key string, val []byte) (string, error) {
 	var err error
 	var acquired = false
 	writeOpts := new(api.WriteOptions)
 	writeOpts = writeOpts.WithContext(ctx)
 	kvPair := &api.KVPair{Key: key, Value: val}
-	doneChan := make(chan struct{})
 	for {
 		select {
 		case <-ctx.Done():
 			return "", ctx.Err()
-		case <-doneChan:
-			return "", lockers.ErrCanceled
 		default:
 			acquired = false
-			kvPair.Session, _, err = p.consulClient.Session().Create(
+			kvPair.Session, _, err = client.Session().Create(
 				&api.SessionEntry{
 					Behavior:  "delete",
-					TTL:       time.Duration(cfg.ServiceRegistration.CheckInterval * 2).String(),
+					TTL:       (checkInterval * 2).String(),
 					LockDelay: 0,
 				},
 				writeOpts,
 			)
 			if err != nil {
 				p.logger.Warn("failed creating session", "err", err)
-				time.Sleep(time.Second)
+				select {
+				case <-ctx.Done():
+					return "", ctx.Err()
+				case <-time.After(time.Second):
+				}
 				continue
 			}
-			acquired, _, err = p.consulClient.KV().Acquire(kvPair, writeOpts)
+			acquired, _, err = client.KV().Acquire(kvPair, writeOpts)
 			if err != nil {
 				p.logger.Warn("failed acquiring lock", "key", kvPair.Key, "err", err)
-				time.Sleep(time.Second)
+				select {
+				case <-ctx.Done():
+					return "", ctx.Err()
+				case <-time.After(time.Second):
+				}
 				continue
 			}
 
@@ -254,31 +273,27 @@ func (p *prometheusOutput) acquireLock(ctx context.Context, key string, val []by
 				return kvPair.Session, nil
 			}
 			p.logger.Debug("failed acquiring lock: already locked", "key", kvPair.Key)
-			time.Sleep(10 * time.Second)
+			select {
+			case <-ctx.Done():
+				return "", ctx.Err()
+			case <-time.After(10 * time.Second):
+			}
 		}
 	}
 }
 
-func (p *prometheusOutput) keepLock(ctx context.Context, sessionID string) (chan struct{}, chan error) {
-
+func (p *prometheusOutput) keepLock(ctx context.Context, client *api.Client, checkInterval time.Duration, sessionID string) (chan struct{}, chan error) {
 	writeOpts := new(api.WriteOptions)
 	writeOpts = writeOpts.WithContext(ctx)
 	doneChan := make(chan struct{})
-	errChan := make(chan error)
+	errChan := make(chan error, 1)
 	go func() {
 		if sessionID == "" {
 			errChan <- fmt.Errorf("unknown key")
-			close(doneChan)
 			return
 		}
-		cfg := p.cfg.Load()
-		if cfg == nil {
-			errChan <- fmt.Errorf("config not found")
-			close(doneChan)
-			return
-		}
-		err := p.consulClient.Session().RenewPeriodic(
-			time.Duration(cfg.ServiceRegistration.CheckInterval/2).String(),
+		err := client.Session().RenewPeriodic(
+			(checkInterval / 2).String(),
 			sessionID,
 			writeOpts,
 			doneChan,
@@ -291,34 +306,41 @@ func (p *prometheusOutput) keepLock(ctx context.Context, sessionID string) (chan
 	return doneChan, errChan
 }
 
-func (p *prometheusOutput) acquireAndKeepLock(ctx context.Context, key string, val []byte) (chan struct{}, error) {
-	sessionID, err := p.acquireLock(ctx, key, val)
+func (p *prometheusOutput) acquireAndKeepLock(ctx context.Context, client *api.Client, checkInterval time.Duration, key string, val []byte) (<-chan struct{}, error) {
+	sessionID, err := p.acquireLock(ctx, client, checkInterval, key, val)
 	if err != nil {
 		p.logger.Warn("failed to acquire lock", "err", err)
 		return nil, err
 	}
 
-	doneCh, errCh := p.keepLock(ctx, sessionID)
+	doneCh, errCh := p.keepLock(ctx, client, checkInterval, sessionID)
+	var closeOnce sync.Once
+	closeDone := func() {
+		closeOnce.Do(func() {
+			close(doneCh)
+		})
+	}
+	releaseLock := func() {
+		_, err := client.KV().Delete(key, nil)
+		if err != nil {
+			p.logger.Warn("failed to delete lock from consul", "err", err)
+		}
+		_, err = client.Session().Destroy(sessionID, nil)
+		if err != nil {
+			p.logger.Warn("failed to destroy session in consul", "err", err)
+		}
+	}
 	go func() {
-		for {
-			select {
-			case <-ctx.Done():
-				close(doneCh)
-				return
-			case <-doneCh:
-				_, err := p.consulClient.KV().Delete(key, nil)
-				if err != nil {
-					p.logger.Warn("failed to delete lock from consul", "err", err)
-				}
-				_, err = p.consulClient.Session().Destroy(sessionID, nil)
-				if err != nil {
-					p.logger.Warn("failed to destroy session in consul", "err", err)
-				}
-				return
-			case err := <-errCh:
+		select {
+		case <-ctx.Done():
+			closeDone()
+			releaseLock()
+		case err := <-errCh:
+			if ctx.Err() == nil {
 				p.logger.Warn("failed maintaining the lock", "err", err)
-				close(doneCh)
 			}
+			closeDone()
+			releaseLock()
 		}
 	}()
 	return doneCh, nil
