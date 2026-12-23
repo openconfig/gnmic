@@ -13,6 +13,8 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/zestor-dev/zestor/store"
+
+	"github.com/openconfig/gnmic/pkg/formatters"
 )
 
 type OutputOptions struct {
@@ -21,6 +23,8 @@ type OutputOptions struct {
 	Logger      *slog.Logger
 	Registry    *prometheus.Registry
 	Store       store.Store[any]
+	// ExtensionDecoder decodes registered gNMI extensions, it can be nil.
+	ExtensionDecoder *formatters.ExtensionDecoder
 }
 
 type Option func(*OutputOptions) error
@@ -49,6 +53,13 @@ func WithName(name string) Option {
 func WithClusterName(name string) Option {
 	return func(o *OutputOptions) error {
 		o.ClusterName = name
+		return nil
+	}
+}
+
+func WithExtensionDecoder(d *formatters.ExtensionDecoder) Option {
+	return func(o *OutputOptions) error {
+		o.ExtensionDecoder = d
 		return nil
 	}
 }

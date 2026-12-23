@@ -179,6 +179,362 @@ var testset = map[string]struct {
 			},
 		},
 	},
+	"overwrite_false_preserves_existing_tag": {
+		processorType: processorType,
+		processor: map[string]interface{}{
+			"value-names": []string{
+				`^/interfaces/interface\[name=(?P<iface>[^/]+)\]`,
+			},
+			"overwrite": false,
+		},
+		tests: []item{
+			{
+				input: []*formatters.EventMsg{
+					{
+						Values: map[string]interface{}{
+							"/interfaces/interface[name=eth1]/in-octets": int64(42),
+						},
+						Tags: map[string]string{
+							"iface": "original-eth0",
+						},
+					},
+				},
+				output: []*formatters.EventMsg{
+					{
+						Values: map[string]interface{}{
+							"/interfaces/interface[name=eth1]/in-octets": int64(42),
+						},
+						Tags: map[string]string{
+							"iface": "original-eth0",
+						},
+					},
+				},
+			},
+		},
+	},
+	"overwrite_true_replaces_existing_tag": {
+		processorType: processorType,
+		processor: map[string]interface{}{
+			"value-names": []string{
+				`^/interfaces/interface\[name=(?P<iface>[^/]+)\]`,
+			},
+			"overwrite": true,
+		},
+		tests: []item{
+			{
+				input: []*formatters.EventMsg{
+					{
+						Values: map[string]interface{}{
+							"/interfaces/interface[name=eth1]/in-octets": int64(42),
+						},
+						Tags: map[string]string{
+							"iface": "original-eth0",
+						},
+					},
+				},
+				output: []*formatters.EventMsg{
+					{
+						Values: map[string]interface{}{
+							"/interfaces/interface[name=eth1]/in-octets": int64(42),
+						},
+						Tags: map[string]string{
+							"iface": "eth1",
+						},
+					},
+				},
+			},
+		},
+	},
+	"overwrite_false_unrelated_key_matches_captured_value": {
+		processorType: processorType,
+		processor: map[string]interface{}{
+			"value-names": []string{
+				`^/interfaces/(?P<component>[a-z0-9]+)/in-octets$`,
+			},
+			"overwrite": false,
+		},
+		tests: []item{
+			{
+				input: []*formatters.EventMsg{
+					{
+						Values: map[string]interface{}{
+							"/interfaces/eth0/in-octets": int64(42),
+						},
+						Tags: map[string]string{
+							"eth0": "unrelated-value",
+						},
+					},
+				},
+				output: []*formatters.EventMsg{
+					{
+						Values: map[string]interface{}{
+							"/interfaces/eth0/in-octets": int64(42),
+						},
+						Tags: map[string]string{
+							"eth0":      "unrelated-value",
+							"component": "eth0",
+						},
+					},
+				},
+			},
+		},
+	},
+	"overwrite_false_optional_group_non_participating_value_names": {
+		processorType: processorType,
+		processor: map[string]interface{}{
+			"value-names": []string{
+				`^/interface(/sub(?P<unit>\d+))?`,
+				`/unit(?P<unit>\d+)`,
+			},
+			"overwrite": false,
+		},
+		tests: []item{
+			{
+				input: []*formatters.EventMsg{
+					{
+						Values: map[string]interface{}{
+							"/interface/unit7": 1,
+						},
+						Tags: map[string]string{},
+					},
+				},
+				output: []*formatters.EventMsg{
+					{
+						Values: map[string]interface{}{
+							"/interface/unit7": 1,
+						},
+						Tags: map[string]string{
+							"unit": "7",
+						},
+					},
+				},
+			},
+			{
+				input: []*formatters.EventMsg{
+					{
+						Values: map[string]interface{}{
+							"/interface/other": 1,
+						},
+						Tags: map[string]string{},
+					},
+				},
+				output: []*formatters.EventMsg{
+					{
+						Values: map[string]interface{}{
+							"/interface/other": 1,
+						},
+						Tags: map[string]string{},
+					},
+				},
+			},
+		},
+	},
+	"overwrite_false_optional_group_non_participating_values": {
+		processorType: processorType,
+		processor: map[string]interface{}{
+			"values": []string{
+				`^/interface(/sub(?P<unit>\d+))?`,
+				`/unit(?P<unit>\d+)`,
+			},
+			"overwrite": false,
+		},
+		tests: []item{
+			{
+				input: []*formatters.EventMsg{
+					{
+						Values: map[string]interface{}{
+							"path": "/interface/unit7",
+						},
+						Tags: map[string]string{},
+					},
+				},
+				output: []*formatters.EventMsg{
+					{
+						Values: map[string]interface{}{
+							"path": "/interface/unit7",
+						},
+						Tags: map[string]string{
+							"unit": "7",
+						},
+					},
+				},
+			},
+		},
+	},
+	"overwrite_false_optional_group_non_participating_tag_names": {
+		processorType: processorType,
+		processor: map[string]interface{}{
+			"tag-names": []string{
+				`^/interface(/sub(?P<unit>\d+))?`,
+				`/unit(?P<unit>\d+)`,
+			},
+			"overwrite": false,
+		},
+		tests: []item{
+			{
+				input: []*formatters.EventMsg{
+					{
+						Tags: map[string]string{
+							"/interface/unit7": "up",
+						},
+					},
+				},
+				output: []*formatters.EventMsg{
+					{
+						Tags: map[string]string{
+							"/interface/unit7": "up",
+							"unit":             "7",
+						},
+					},
+				},
+			},
+		},
+	},
+	"overwrite_false_optional_group_non_participating_tags": {
+		processorType: processorType,
+		processor: map[string]interface{}{
+			"tags": []string{
+				`^/interface(/sub(?P<unit>\d+))?`,
+				`/unit(?P<unit>\d+)`,
+			},
+			"overwrite": false,
+		},
+		tests: []item{
+			{
+				input: []*formatters.EventMsg{
+					{
+						Tags: map[string]string{
+							"path": "/interface/unit7",
+						},
+					},
+				},
+				output: []*formatters.EventMsg{
+					{
+						Tags: map[string]string{
+							"path": "/interface/unit7",
+							"unit": "7",
+						},
+					},
+				},
+			},
+		},
+	},
+	"participating_empty_group_vs_non_participating_optional_group": {
+		processorType: processorType,
+		processor: map[string]interface{}{
+			"value-names": []string{
+				`(?:prefix)(?P<g>[^/]*)(?:/opt/(?P<opt>\w+))?`,
+				`(?P<g>prefix)`,
+			},
+			"overwrite": false,
+		},
+		tests: []item{
+			{
+				input: []*formatters.EventMsg{
+					{
+						Values: map[string]interface{}{
+							"prefix": 1,
+						},
+						Tags: map[string]string{},
+					},
+				},
+				output: []*formatters.EventMsg{
+					{
+						Values: map[string]interface{}{
+							"prefix": 1,
+						},
+						Tags: map[string]string{
+							"g": "",
+						},
+					},
+				},
+			},
+			{
+				input: []*formatters.EventMsg{
+					{
+						Values: map[string]interface{}{
+							"prefix/opt/val": 1,
+						},
+						Tags: map[string]string{},
+					},
+				},
+				output: []*formatters.EventMsg{
+					{
+						Values: map[string]interface{}{
+							"prefix/opt/val": 1,
+						},
+						Tags: map[string]string{
+							"g":   "",
+							"opt": "val",
+						},
+					},
+				},
+			},
+		},
+	},
+	"participating_empty_group_wildcard": {
+		processorType: processorType,
+		processor: map[string]interface{}{
+			"value-names": []string{
+				`(?:prefix)(?P<g>.*)`,
+			},
+			"overwrite": false,
+		},
+		tests: []item{
+			{
+				input: []*formatters.EventMsg{
+					{
+						Values: map[string]interface{}{
+							"prefix": 1,
+						},
+						Tags: map[string]string{},
+					},
+				},
+				output: []*formatters.EventMsg{
+					{
+						Values: map[string]interface{}{
+							"prefix": 1,
+						},
+						Tags: map[string]string{
+							"g": "",
+						},
+					},
+				},
+			},
+		},
+	},
+	"overwrite_true_optional_group_non_participating_preserves_existing": {
+		processorType: processorType,
+		processor: map[string]interface{}{
+			"value-names": []string{
+				`/unit(?P<unit>\d+)`,
+				`^/interface(/sub(?P<unit>\d+))?`,
+			},
+			"overwrite": true,
+		},
+		tests: []item{
+			{
+				input: []*formatters.EventMsg{
+					{
+						Values: map[string]interface{}{
+							"/interface/unit7": 1,
+						},
+						Tags: map[string]string{},
+					},
+				},
+				output: []*formatters.EventMsg{
+					{
+						Values: map[string]interface{}{
+							"/interface/unit7": 1,
+						},
+						Tags: map[string]string{
+							"unit": "7",
+						},
+					},
+				},
+			},
+		},
+	},
 }
 
 func TestEventAddTag(t *testing.T) {

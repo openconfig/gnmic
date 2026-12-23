@@ -6,8 +6,10 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -16,6 +18,7 @@ import (
 	"github.com/zestor-dev/zestor/store"
 	"github.com/zestor-dev/zestor/store/gomap"
 
+	"github.com/openconfig/gnmic/pkg/formatters"
 	"github.com/openconfig/gnmic/pkg/outputs"
 )
 
@@ -449,5 +452,239 @@ func TestPrometheusOutputValidate(t *testing.T) {
 				t.Fatalf("unexpected error: %v", err)
 			}
 		})
+	}
+}
+
+func TestUpdateRemoveServiceRegistration(t *testing.T) {
+	ctx := context.Background()
+	p := &prometheusOutput{}
+	err := p.Init(ctx, "test-prom", map[string]any{
+		"listen": "127.0.0.1:0",
+		"service-registration": map[string]any{
+			"address": "127.0.0.1:8500",
+			"name":    "my-svc",
+		},
+	}, outputs.WithConfigStore(gomap.NewMemStore(store.StoreOptions[any]{})))
+	if err != nil {
+		t.Fatalf("Init failed: %v", err)
+	}
+	defer p.Close()
+
+	err = p.Update(ctx, map[string]any{
+		"listen": "127.0.0.1:0",
+	})
+	if err != nil {
+		t.Fatalf("Update removing service-registration failed: %v", err)
+	}
+	if p.cfg.Load().ServiceRegistration != nil {
+		t.Fatalf("expected ServiceRegistration to be nil after removal")
+	}
+
+	// Re-adding service-registration without an explicit name should populate defaults.
+	err = p.Update(ctx, map[string]any{
+		"listen": "127.0.0.1:0",
+		"service-registration": map[string]any{
+			"address": "127.0.0.1:8500",
+		},
+	})
+	if err != nil {
+		t.Fatalf("Update adding service-registration failed: %v", err)
+	}
+	sr := p.cfg.Load().ServiceRegistration
+	if sr == nil {
+		t.Fatalf("expected ServiceRegistration to be non-nil")
+	}
+	if sr.Name != "prometheus-test-prom" {
+		t.Fatalf("expected default service name prometheus-test-prom, got %q", sr.Name)
+	}
+}
+
+func TestUpdateExportTimestampsToggle(t *testing.T) {
+	ctx := context.Background()
+	p := &prometheusOutput{}
+	err := p.Init(ctx, "test-prom-ts", map[string]any{
+		"listen":            "127.0.0.1:0",
+		"export-timestamps": false,
+		"expiration":        "50ms",
+	}, outputs.WithConfigStore(gomap.NewMemStore(store.StoreOptions[any]{})))
+	if err != nil {
+		t.Fatalf("Init failed: %v", err)
+	}
+	defer p.Close()
+
+	// Store two entries while export-timestamps is false (PromMetric.Time == nil).
+	p.WriteEvent(ctx, &formatters.EventMsg{
+		Name:      "sub",
+		Timestamp: time.Now().UnixNano(),
+		Tags:      map[string]string{"target": "r1"},
+		Values: map[string]any{
+			"in_octets":  float64(10),
+			"out_octets": float64(5),
+		},
+	})
+
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		p.Lock()
+		n := len(p.entries)
+		p.Unlock()
+		if n == 2 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	// Toggle export-timestamps to true.
+	err = p.Update(ctx, map[string]any{
+		"listen":            "127.0.0.1:0",
+		"export-timestamps": true,
+		"expiration":        "50ms",
+	})
+	if err != nil {
+		t.Fatalf("Update failed: %v", err)
+	}
+
+	// Updating an existing nil-Time entry with a timestamped event must not panic.
+	p.WriteEvent(ctx, &formatters.EventMsg{
+		Name:      "sub",
+		Timestamp: time.Now().UnixNano(),
+		Tags:      map[string]string{"target": "r1"},
+		Values:    map[string]any{"in_octets": float64(20)},
+	})
+
+	// Collecting (which calls expireMetrics) while out_octets still has Time == nil must not panic.
+	_ = collectMetrics(p)
+
+	// Wait past expiration so expireMetricsPeriodic also exercises nil-Time expiration.
+	time.Sleep(150 * time.Millisecond)
+	if got := collectMetrics(p); len(got) != 0 {
+		t.Fatalf("expected all metrics to expire, got %d", len(got))
+	}
+}
+
+func TestUpdateConcurrentServiceRegistrationWithLock(t *testing.T) {
+	var lockAcquires atomic.Int32
+	var registrations atomic.Int32
+	lockReady := make(chan struct{})
+	regReady := make(chan struct{})
+	var lockOnce, regOnce sync.Once
+
+	mockConsul := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/v1/agent/self":
+			_, _ = w.Write([]byte(`{"Config":{}}`))
+		case r.URL.Path == "/v1/session/create":
+			_, _ = w.Write([]byte(`{"ID":"test-session"}`))
+		case strings.HasPrefix(r.URL.Path, "/v1/session/renew/"):
+			_, _ = w.Write([]byte(`[{"ID":"test-session","TTL":"10s"}]`))
+		case strings.HasPrefix(r.URL.Path, "/v1/session/destroy/"):
+			_, _ = w.Write([]byte(`true`))
+		case strings.HasPrefix(r.URL.Path, "/v1/kv/"):
+			if r.Method == http.MethodPut {
+				lockAcquires.Add(1)
+				lockOnce.Do(func() { close(lockReady) })
+			}
+			_, _ = w.Write([]byte(`true`))
+		case r.URL.Path == "/v1/agent/service/register":
+			registrations.Add(1)
+			regOnce.Do(func() { close(regReady) })
+			_, _ = w.Write([]byte(`{}`))
+		case strings.HasPrefix(r.URL.Path, "/v1/agent/service/deregister/"):
+			_, _ = w.Write([]byte(`{}`))
+		case strings.HasPrefix(r.URL.Path, "/v1/agent/check/update/"):
+			_, _ = w.Write([]byte(`{}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer mockConsul.Close()
+
+	consulAddr := strings.TrimPrefix(mockConsul.URL, "http://")
+	ctx := context.Background()
+	p := &prometheusOutput{}
+	err := p.Init(ctx, "test-prom-lock", map[string]any{
+		"listen": "127.0.0.1:0",
+		"service-registration": map[string]any{
+			"address":  consulAddr,
+			"name":     "svc-init",
+			"use-lock": true,
+		},
+	}, outputs.WithConfigStore(gomap.NewMemStore(store.StoreOptions[any]{})))
+	if err != nil {
+		t.Fatalf("Init failed: %v", err)
+	}
+	defer p.Close()
+
+	select {
+	case <-lockReady:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for initial Consul lock acquisition")
+	}
+	select {
+	case <-regReady:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for initial Consul service registration")
+	}
+
+	const workers = 4
+	const iters = 5
+	var wg sync.WaitGroup
+	errCh := make(chan error, workers*iters)
+	for g := 0; g < workers; g++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for i := 0; i < iters; i++ {
+				if err := p.Update(ctx, map[string]any{
+					"listen": "127.0.0.1:0",
+					"service-registration": map[string]any{
+						"address":  consulAddr,
+						"name":     fmt.Sprintf("svc-%d-%d", id, i),
+						"use-lock": true,
+					},
+				}); err != nil {
+					errCh <- err
+					return
+				}
+			}
+		}(g)
+	}
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		t.Fatalf("concurrent Update failed: %v", err)
+	}
+
+	// Remove service-registration and re-enable it with use-lock: true.
+	if err := p.Update(ctx, map[string]any{
+		"listen": "127.0.0.1:0",
+	}); err != nil {
+		t.Fatalf("Update removing service-registration failed: %v", err)
+	}
+	beforeReg := registrations.Load()
+	if err := p.Update(ctx, map[string]any{
+		"listen": "127.0.0.1:0",
+		"service-registration": map[string]any{
+			"address":  consulAddr,
+			"name":     "svc-final",
+			"use-lock": true,
+		},
+	}); err != nil {
+		t.Fatalf("Update re-adding service-registration failed: %v", err)
+	}
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if registrations.Load() > beforeReg {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if registrations.Load() <= beforeReg {
+		t.Fatalf("expected re-enabled service registration to register with mock Consul")
+	}
+	if lockAcquires.Load() < 2 {
+		t.Fatalf("expected multiple lock acquisitions across updates, got %d", lockAcquires.Load())
 	}
 }

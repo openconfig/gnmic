@@ -33,6 +33,8 @@ type MarshalOptions struct {
 	RegisteredExtensions utils.RegisteredExtensions
 	ProtoFiles           []string
 	ProtoDir             []string
+	// ExtensionDecoder decodes registered extensions in the event and flat formats.
+	ExtensionDecoder *ExtensionDecoder
 }
 
 // Marshal returns encoded data and any decode diagnostics. Partial event data
@@ -58,21 +60,18 @@ func (o *MarshalOptions) Marshal(msg proto.Message, meta map[string]string, eps 
 			if subscriptionName, ok = meta["subscription-name"]; !ok {
 				subscriptionName = "default"
 			}
-			switch msg.GetResponse().(type) {
-			case *gnmi.SubscribeResponse_Update:
-				events, err := ResponseToEventMsgs(subscriptionName, msg, meta, eps...)
-				decodeErr = err
-				if len(events) == 0 {
-					return nil, decodeErr
-				}
-				if o.Multiline {
-					b, err = jsonMarshalIndent(events, "", o.Indent)
-				} else {
-					b, err = jsonMarshal(events)
-				}
-				if err != nil {
-					return nil, errors.Join(decodeErr, fmt.Errorf("marshal events: %w", err))
-				}
+			events, err := o.SubscribeResponseToEventMsgs(subscriptionName, msg, meta, eps...)
+			decodeErr = err
+			if len(events) == 0 {
+				return nil, decodeErr
+			}
+			if o.Multiline {
+				b, err = jsonMarshalIndent(events, "", o.Indent)
+			} else {
+				b, err = jsonMarshal(events)
+			}
+			if err != nil {
+				return nil, errors.Join(decodeErr, fmt.Errorf("marshal events: %w", err))
 			}
 			return b, decodeErr
 		case *gnmi.GetResponse:
@@ -98,6 +97,12 @@ func (o *MarshalOptions) Marshal(msg proto.Message, meta map[string]string, eps 
 		flatMsg, err := responseFlat(msg)
 		if err != nil {
 			return nil, err
+		}
+		// not part of responseFlat, which is also used to compare responses
+		if rsp, ok := msg.ProtoReflect().Interface().(*gnmi.SubscribeResponse); ok {
+			for k, v := range o.ExtensionDecoder.flat(rsp.GetExtension()) {
+				flatMsg[k] = v
+			}
 		}
 		msgLen := len(flatMsg)
 		if msgLen == 0 {
