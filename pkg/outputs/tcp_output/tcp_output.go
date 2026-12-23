@@ -59,7 +59,8 @@ type tcpOutput struct {
 	name     string
 	reg      *prometheus.Registry
 
-	store store.Store[any]
+	store      store.Store[any]
+	extDecoder *formatters.ExtensionDecoder
 }
 
 type dynConfig struct {
@@ -132,6 +133,7 @@ func (t *tcpOutput) Init(ctx context.Context, name string, cfg map[string]interf
 	}
 
 	t.store = options.Store
+	t.extDecoder = options.ExtensionDecoder
 	t.name = name
 	t.reg = options.Registry
 
@@ -144,8 +146,9 @@ func (t *tcpOutput) Init(ctx context.Context, name string, cfg map[string]interf
 		return err
 	}
 	dc.mo = &formatters.MarshalOptions{
-		Format:     newCfg.Format,
-		OverrideTS: newCfg.OverrideTimestamps,
+		Format:           newCfg.Format,
+		OverrideTS:       newCfg.OverrideTimestamps,
+		ExtensionDecoder: t.extDecoder,
 	}
 	if newCfg.TargetTemplate == "" {
 		dc.targetTpl = outputs.DefaultTargetTemplate
@@ -267,8 +270,9 @@ func (t *tcpOutput) Update(_ context.Context, cfg map[string]any) error {
 		prevDC.limiter.Stop()
 	}
 	dc.mo = &formatters.MarshalOptions{
-		Format:     newCfg.Format,
-		OverrideTS: newCfg.OverrideTimestamps,
+		Format:           newCfg.Format,
+		OverrideTS:       newCfg.OverrideTimestamps,
+		ExtensionDecoder: t.extDecoder,
 	}
 
 	if newCfg.TargetTemplate == "" {

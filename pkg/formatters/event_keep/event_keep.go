@@ -131,7 +131,7 @@ func (p *keep) Apply(events ...*formatters.EventMsg) []*formatters.EventMsg {
 		if removedValues > 0 || removedTags > 0 {
 			p.Logger.Debug("removed unmatched event fields", "values", removedValues, "tags", removedTags)
 		}
-		if len(event.Values) == 0 && len(event.Tags) == 0 && len(event.Deletes) == 0 {
+		if len(event.Values) == 0 && len(event.Tags) == 0 && len(event.Deletes) == 0 && len(event.Extensions) == 0 {
 			p.Logger.Debug("removed empty event")
 			continue
 		}

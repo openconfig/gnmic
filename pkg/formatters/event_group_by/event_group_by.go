@@ -103,7 +103,7 @@ func (p *groupBy) byTagsOld(es []*formatters.EventMsg) []*formatters.EventMsg {
 	groups := make(map[string]*formatters.EventMsg)
 	keys := make([]string, 0)
 	for _, e := range es {
-		if e == nil || e.Tags == nil || (e.Values == nil && e.Deletes == nil) {
+		if e == nil || e.Tags == nil || (e.Values == nil && e.Deletes == nil && len(e.Extensions) == 0) {
 			continue
 		}
 		exist := true
@@ -145,6 +145,7 @@ func (p *groupBy) byTagsOld(es []*formatters.EventMsg) []*formatters.EventMsg {
 		if e.Deletes != nil {
 			group.Deletes = append(group.Deletes, e.Deletes...)
 		}
+		group.Extensions = formatters.MergeExtensions(group.Extensions, e.Extensions)
 	}
 	slices.Sort(keys)
 	for _, k := range keys {
@@ -162,7 +163,7 @@ func (p *groupBy) byTags(es []*formatters.EventMsg) []*formatters.EventMsg {
 	groups := make(map[uint64]*formatters.EventMsg)
 
 	for _, e := range es {
-		if e == nil || e.Tags == nil || (e.Values == nil && e.Deletes == nil) {
+		if e == nil || e.Tags == nil || (e.Values == nil && e.Deletes == nil && len(e.Extensions) == 0) {
 			continue
 		}
 
@@ -195,6 +196,7 @@ func (p *groupBy) byTags(es []*formatters.EventMsg) []*formatters.EventMsg {
 		if e.Deletes != nil {
 			group.Deletes = append(group.Deletes, e.Deletes...)
 		}
+		group.Extensions = formatters.MergeExtensions(group.Extensions, e.Extensions)
 	}
 
 	for _, ev := range groups {

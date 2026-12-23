@@ -12,6 +12,7 @@ import (
 	"github.com/openconfig/gnmic/pkg/cache"
 	collstore "github.com/openconfig/gnmic/pkg/collector/store"
 	"github.com/openconfig/gnmic/pkg/config"
+	"github.com/openconfig/gnmic/pkg/formatters"
 	"github.com/openconfig/gnmic/pkg/logging"
 	"github.com/openconfig/gnmic/pkg/outputs"
 	"github.com/openconfig/gnmic/pkg/pipeline"
@@ -43,6 +44,9 @@ type OutputsManager struct {
 	logger *slog.Logger
 	reg    *prometheus.Registry
 	stats  *outputStats
+
+	extDecoderOnce sync.Once
+	extDecoder     *formatters.ExtensionDecoder
 }
 
 type outputStats struct {
@@ -219,6 +223,36 @@ func (mgr *OutputsManager) getOutputsForTarget(outputs map[string]struct{}) []*M
 	return outs
 }
 
+// extensionDecoder returns the decoder shared by all outputs. If it cannot be
+// created, outputs still run and write registered extensions encoded.
+func (mgr *OutputsManager) extensionDecoder() *formatters.ExtensionDecoder {
+	mgr.extDecoderOnce.Do(func() {
+		v, ok, err := mgr.store.Config.Get("global-flags", "global-flags")
+		if err != nil {
+			mgr.logger.Error("failed to get global flags", "error", err)
+			return
+		}
+		if !ok {
+			return
+		}
+		var flags config.GlobalFlags
+		switch v := v.(type) {
+		case config.GlobalFlags:
+			flags = v
+		case *config.GlobalFlags:
+			if v == nil {
+				return
+			}
+			flags = *v
+		}
+		mgr.extDecoder, err = formatters.NewExtensionDecoder(flags.ProtoDir, flags.ProtoFile, flags.RegisteredExtensions)
+		if err != nil {
+			mgr.logger.Error("failed to load registered extensions", "error", err)
+		}
+	})
+	return mgr.extDecoder
+}
+
 func (mgr *OutputsManager) createOutput(name string, cfg map[string]any) {
 	typ, _ := cfg["type"].(string)
 	f := mgr.OutputsFactory[typ]
@@ -234,6 +268,7 @@ func (mgr *OutputsManager) createOutput(name string, cfg map[string]any) {
 		outputs.WithConfigStore(mgr.store.Config),
 		outputs.WithLogger(mgr.logger),
 		outputs.WithRegistry(mgr.reg),
+		outputs.WithExtensionDecoder(mgr.extensionDecoder()),
 	}
 
 	clustering, ok, err := mgr.store.Config.Get("clustering", "clustering")

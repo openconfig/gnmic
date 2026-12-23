@@ -112,7 +112,7 @@ The `[--config-only]` flag adds the [gNMI Config Subscription extension](https:/
 
 A target that supports the extension returns only the data leaves it considers writable (configuration), even for YANG models that do not separate config and state into distinct containers.
 
-With an `ON_CHANGE` stream subscription, the target marks the end of the updates triggered by each commit with a SubscribeResponse carrying a `ConfigSubscriptionSyncDone` extension. With the `json` output format, gNMIc prints it in the response's `extensions` field.
+With an `ON_CHANGE` stream subscription, the target marks the end of the updates triggered by each commit with a SubscribeResponse carrying a `ConfigSubscriptionSyncDone` extension. With the `json` and `event` output formats, gNMIc prints it in the `extensions` field. With the `flat` format, it is printed as paths starting with `extensions[0]/`.
 
 The extension applies to the whole SubscribeRequest. When set in a subscription config file, use `config-only: true` at the subscription level, not inside `stream-subscriptions` entries.
 

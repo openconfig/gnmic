@@ -54,7 +54,8 @@ type udpSock struct {
 	wg       *sync.WaitGroup
 	logger   *slog.Logger
 
-	store store.Store[any]
+	store      store.Store[any]
+	extDecoder *formatters.ExtensionDecoder
 }
 
 type dynConfig struct {
@@ -122,6 +123,7 @@ func (u *udpSock) Init(ctx context.Context, name string, cfg map[string]interfac
 	}
 
 	u.store = options.Store
+	u.extDecoder = options.ExtensionDecoder
 
 	u.logger = outputs.BindLogger(options.Logger, outputType, name)
 
@@ -142,8 +144,9 @@ func (u *udpSock) Init(ctx context.Context, name string, cfg map[string]interfac
 	}
 
 	dc.mo = &formatters.MarshalOptions{
-		Format:     newCfg.Format,
-		OverrideTS: newCfg.OverrideTimestamps,
+		Format:           newCfg.Format,
+		OverrideTS:       newCfg.OverrideTimestamps,
+		ExtensionDecoder: u.extDecoder,
 	}
 
 	if newCfg.TargetTemplate == "" {
@@ -246,8 +249,9 @@ func (u *udpSock) Update(_ context.Context, cfg map[string]any) error {
 	}
 
 	dc.mo = &formatters.MarshalOptions{
-		Format:     newCfg.Format,
-		OverrideTS: newCfg.OverrideTimestamps,
+		Format:           newCfg.Format,
+		OverrideTS:       newCfg.OverrideTimestamps,
+		ExtensionDecoder: u.extDecoder,
 	}
 
 	if newCfg.TargetTemplate == "" {

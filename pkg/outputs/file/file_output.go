@@ -68,8 +68,9 @@ type File struct {
 	logger *slog.Logger
 	sem    *semaphore.Weighted
 
-	reg   *prometheus.Registry
-	store store.Store[any]
+	reg        *prometheus.Registry
+	store      store.Store[any]
+	extDecoder *formatters.ExtensionDecoder
 }
 
 type dynConfig struct {
@@ -170,6 +171,7 @@ func (f *File) Init(ctx context.Context, name string, cfg map[string]any, opts .
 	}
 
 	f.store = options.Store
+	f.extDecoder = options.ExtensionDecoder
 
 	// apply logger
 	f.setLogger(options.Logger, newCfg.Name)
@@ -206,6 +208,7 @@ func (f *File) Init(ctx context.Context, name string, cfg map[string]any, opts .
 		Indent:           newCfg.Indent,
 		Format:           newCfg.Format,
 		OverrideTS:       newCfg.OverrideTimestamps,
+		ExtensionDecoder: f.extDecoder,
 		CalculateLatency: newCfg.CalculateLatency,
 	}
 
@@ -317,6 +320,7 @@ func (f *File) Update(ctx context.Context, cfgMap map[string]any) error {
 		Indent:           newCfg.Indent,
 		Format:           newCfg.Format,
 		OverrideTS:       newCfg.OverrideTimestamps,
+		ExtensionDecoder: f.extDecoder,
 		CalculateLatency: newCfg.CalculateLatency,
 	}
 

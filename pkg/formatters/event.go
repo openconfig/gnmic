@@ -35,6 +35,8 @@ type EventMsg struct {
 	Tags      map[string]string      `json:"tags,omitempty"`
 	Values    map[string]interface{} `json:"values,omitempty"`
 	Deletes   []string               `json:"deletes,omitempty"`
+	// Extensions are the gNMI extensions of the response the event was built from.
+	Extensions []any `json:"extensions,omitempty"`
 }
 
 func (e *EventMsg) String() string {
@@ -364,6 +366,9 @@ func (e *EventMsg) ToMap() map[string]interface{} {
 		}
 		m["deletes"] = deletes
 	}
+	if len(e.Extensions) > 0 {
+		m[extensionsField] = e.Extensions
+	}
 	return m
 }
 
@@ -433,6 +438,13 @@ func EventFromMap(m map[string]interface{}) (*EventMsg, error) {
 		default:
 			return nil, fmt.Errorf("could not convert map to event message, name it not a string")
 		}
+	}
+	if v, ok := m[extensionsField]; ok {
+		exts, ok := v.([]any)
+		if !ok {
+			return nil, fmt.Errorf("could not convert map to event message, extensions are not a list: %T", v)
+		}
+		e.Extensions = exts
 	}
 	return e, nil
 }

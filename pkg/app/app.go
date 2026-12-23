@@ -85,6 +85,7 @@ type App struct {
 	activeTargets map[string]struct{}
 	targetsLockFn map[string]context.CancelFunc
 	rootDesc      desc.Descriptor
+	extDecoder    *formatters.ExtensionDecoder
 	// end collector
 	router           *mux.Router
 	locker           lockers.Locker
@@ -561,6 +562,10 @@ func (a *App) LoadProtoFiles() (desc.Descriptor, error) {
 	}
 	rootDesc, err := descSource.FindSymbol("Nokia.SROS.root")
 	if err != nil {
+		// the proto files can be there only to decode registered extensions
+		if a.extDecoder != nil {
+			return nil, nil
+		}
 		logging.LogErrUnlessCanceled(a.Logger, err, "could not get symbol 'Nokia.SROS.root'")
 		return nil, err
 	}
