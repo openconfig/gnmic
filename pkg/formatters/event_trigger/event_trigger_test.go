@@ -360,7 +360,9 @@ func TestEventTrigger(t *testing.T) {
 func TestOccurrenceTrigger(t *testing.T) {
 	for name, ts := range triggerOccWindowTestSet {
 		t.Run(name, func(t *testing.T) {
-			ok := ts.t.evalOccurrencesWithinWindow(ts.now)
+			// evaluate a copy, the evaluation updates the trigger state
+			tr := *ts.t
+			ok := tr.evalOccurrencesWithinWindow(ts.now)
 			t.Logf("%q result: %v", name, ok)
 			if ok != ts.out {
 				t.Errorf("failed at %s , expected %+v, got: %+v", name, ts.out, ok)

@@ -10,6 +10,7 @@ package event_allow
 
 import (
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/openconfig/gnmic/pkg/formatters"
@@ -306,7 +307,8 @@ func TestEventAllow(t *testing.T) {
 			for i, item := range ts.tests {
 				t.Run(name, func(t *testing.T) {
 					t.Logf("running test item %d", i)
-					outs := p.Apply(item.input...)
+					// the processor filters its input slice in place
+					outs := p.Apply(slices.Clone(item.input)...)
 					for j := range outs {
 						if !reflect.DeepEqual(outs[j], item.output[j]) {
 							t.Logf("failed at event allow, item %d, index %d", i, j)
