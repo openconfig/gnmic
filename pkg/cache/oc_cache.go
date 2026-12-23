@@ -206,7 +206,8 @@ func (gc *gnmiCache) subscribe(ctx context.Context, ro *ReadOpts, ch chan *Notif
 // block the writers too.
 func send(ctx context.Context, ch chan<- *Notification, n *Notification) error {
 	// select picks randomly when both cases are ready: check ctx first so that
-	// nothing is sent once it is done.
+	// a send starting after ctx is done is skipped. This is best effort: if ctx
+	// is done between this check and the select, n can still be delivered.
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -249,7 +250,9 @@ func (gc *gnmiCache) handleSingleQuery(ctx context.Context, ro *ReadOpts, ch cha
 				}
 				err = c.c.Query(ro.Target, fp,
 					func(_ []string, _ *ctree.Leaf, v interface{}) error {
-						if err != nil {
+						// stop scanning once the reader is gone: expired leaves
+						// and suppressed updates never reach send.
+						if err := ctx.Err(); err != nil {
 							return err
 						}
 						// Use v, not Leaf.Value(): the query already holds the
