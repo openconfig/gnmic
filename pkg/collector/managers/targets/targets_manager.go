@@ -878,8 +878,9 @@ func (tm *TargetsManager) remove(name string) {
 }
 
 // reconcile stops running targets that are no longer configured or assigned
-// to this member and starts configured, assigned targets that are not
-// running. It catches up on target and assignment events the store's watch
+// to this member, starts configured, assigned targets that are not running,
+// and re-applies the stored config to running targets whose config differs
+// from it. It catches up on target and assignment events the store's watch
 // channels dropped. It runs on the event loop.
 func (tm *TargetsManager) reconcile() {
 	cfgs, err := tm.store.Config.List("targets")
@@ -915,13 +916,32 @@ func (tm *TargetsManager) reconcile() {
 	}
 	for name, obj := range cfgs {
 		cfg, ok := obj.(*types.TargetConfig)
-		if !ok || !tm.amIAssigned(name) || tm.Lookup(name) != nil {
+		if !ok || !tm.amIAssigned(name) {
 			continue
 		}
-		tm.logger.Info("reconcile: starting configured target", "name", name)
+		if mt := tm.Lookup(name); mt != nil {
+			if runningConfigEqual(mt, cfg) {
+				continue
+			}
+			tm.logger.Info("reconcile: applying stored config to running target", "name", name)
+		} else {
+			tm.logger.Info("reconcile: starting configured target", "name", name)
+		}
 		tm.apply(name, cfg)
 		tm.stats.targetUPMetric.WithLabelValues(name).Set(1)
 	}
+}
+
+// runningConfigEqual reports whether mt runs with cfg, by the same test
+// apply uses to skip an unchanged config. A target whose lock is held, such
+// as one starting from an API call, counts as equal so the event loop does
+// not wait on it; the next reconcile checks it again.
+func runningConfigEqual(mt *ManagedTarget, cfg *types.TargetConfig) bool {
+	if !mt.TryRLock() {
+		return true
+	}
+	defer mt.RUnlock()
+	return mt.T != nil && mt.T.Config.Equal(cfg)
 }
 
 // apply subscription to all targets that reference it or to those that do not reference any subscription
