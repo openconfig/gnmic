@@ -36,7 +36,8 @@ type Server struct {
 	logger         *slog.Logger
 	reg            *prometheus.Registry
 
-	applyLock *sync.Mutex
+	// Apply excludes other configuration writes from reference checks through rollback.
+	applyLock sync.RWMutex
 
 	exposeTargetSecrets bool
 }
@@ -60,7 +61,6 @@ func NewServer(
 		inputsManager:  inputsManager,
 		clusterManager: clusterManager,
 		reg:            reg,
-		applyLock:      new(sync.Mutex),
 	}
 	s.routes()
 	s.registerMetrics()

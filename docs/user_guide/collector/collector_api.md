@@ -126,11 +126,14 @@ Tunnel-managed targets (those with `tunnel-target-type` set in the store) are **
 }
 ```
 
-**Validation Rules:**
+**Validation rules**
 
-- If `targets` are provided, at least one `subscription` is required
-- If `inputs` are provided, at least one `output` is required
-- Empty request is valid (resets all configuration)
+- Send exactly one JSON object. Use `{}` to reset the static configuration. An empty body, `null`, unknown or repeated top-level sections, and trailing data return HTTP 400.
+- Each section maps nonempty resource names to configuration objects. Omit a section or use an empty object to remove its static resources. A resource's explicit name must match its map key.
+- Targets and tunnel rules require at least one subscription. Static targets require an address. Inputs require at least one output.
+- Include referenced subscriptions, outputs and event processors in the same request. The collector checks these references, subscription settings, tunnel patterns and registered input and output validators before writing to the store.
+
+Invalid requests leave the stored configuration unchanged. During replacement, other configuration writes through the same API server wait. If a store operation fails, the server attempts to undo completed changes and reports any rollback errors with HTTP 500. The store publishes changes one key at a time, so watchers can observe intermediate updates.
 
 **Headers:**
 

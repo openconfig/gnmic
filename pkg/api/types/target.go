@@ -171,9 +171,9 @@ type TargetConfig struct {
 }
 
 type ClientKeepalive struct {
-	Time                time.Duration `mapstructure:"time,omitempty"`
-	Timeout             time.Duration `mapstructure:"timeout,omitempty"`
-	PermitWithoutStream bool          `mapstructure:"permit-without-stream,omitempty"`
+	Time                time.Duration `mapstructure:"time,omitempty" yaml:"time,omitempty" json:"time,omitempty"`
+	Timeout             time.Duration `mapstructure:"timeout,omitempty" yaml:"timeout,omitempty" json:"timeout,omitempty"`
+	PermitWithoutStream bool          `mapstructure:"permit-without-stream,omitempty" yaml:"permit-without-stream,omitempty" json:"permit-without-stream,omitempty"`
 }
 
 func (tc TargetConfig) String() string {

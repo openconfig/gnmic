@@ -113,6 +113,8 @@ func (s *Server) handleConfigOutputsPost(w http.ResponseWriter, r *http.Request)
 		json.NewEncoder(w).Encode(APIErrors{Errors: []string{err.Error()}})
 		return
 	}
+	s.applyLock.RLock()
+	defer s.applyLock.RUnlock()
 	evps, ok := cfg["event-processors"].([]string)
 	if ok {
 		for _, ep := range evps {
@@ -146,6 +148,8 @@ func (s *Server) handleConfigOutputsProcessorsPatch(w http.ResponseWriter, r *ht
 func (s *Server) handleConfigOutputsDelete(w http.ResponseWriter, r *http.Request) {
 	vars := mux.Vars(r)
 	id := vars["id"]
+	s.applyLock.RLock()
+	defer s.applyLock.RUnlock()
 	err := s.outputsManager.DeleteOutput(id)
 	if err != nil {
 		w.WriteHeader(http.StatusInternalServerError)

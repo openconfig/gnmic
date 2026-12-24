@@ -85,6 +85,9 @@ func (s *Server) handleAssignmentPost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	s.applyLock.RLock()
+	defer s.applyLock.RUnlock()
+
 	for _, assignment := range cfg.Assignments {
 		_, err := s.store.Config.Set("assignments", assignment.Target, assignment)
 		if err != nil {
@@ -112,6 +115,8 @@ func (s *Server) handleAssignmentPost(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleAssignmentDelete(w http.ResponseWriter, r *http.Request) {
 	vars := mux.Vars(r)
 	id := vars["id"]
+	s.applyLock.RLock()
+	defer s.applyLock.RUnlock()
 	ok, _, err := s.store.Config.Delete("assignments", id)
 	if err != nil {
 		w.WriteHeader(http.StatusInternalServerError)

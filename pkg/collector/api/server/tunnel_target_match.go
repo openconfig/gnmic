@@ -75,6 +75,8 @@ func (s *Server) handleConfigTunnelTargetMatchesPost(w http.ResponseWriter, r *h
 		json.NewEncoder(w).Encode(APIErrors{Errors: []string{err.Error()}})
 		return
 	}
+	s.applyLock.RLock()
+	defer s.applyLock.RUnlock()
 	_, err = s.store.Config.Set(tunnelTargetMatchesPath, tc.ID, tc)
 	if err != nil {
 		w.WriteHeader(http.StatusInternalServerError)
@@ -87,6 +89,8 @@ func (s *Server) handleConfigTunnelTargetMatchesPost(w http.ResponseWriter, r *h
 func (s *Server) handleConfigTunnelTargetMatchesDelete(w http.ResponseWriter, r *http.Request) {
 	vars := mux.Vars(r)
 	id := vars["id"]
+	s.applyLock.RLock()
+	defer s.applyLock.RUnlock()
 	ok, _, err := s.store.Config.Delete(tunnelTargetMatchesPath, id)
 	if err != nil {
 		w.WriteHeader(http.StatusInternalServerError)

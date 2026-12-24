@@ -2,7 +2,12 @@
 
 package types
 
-import "testing"
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+)
 
 func TestTargetConfig_RedactedDeepCopy(t *testing.T) {
 	orig := &TargetConfig{
@@ -39,6 +44,33 @@ func TestTargetConfig_RedactedDeepCopy(t *testing.T) {
 func TestTargetConfig_RedactedDeepCopy_nil(t *testing.T) {
 	if (*TargetConfig)(nil).RedactedDeepCopy() != nil {
 		t.Fatal("expected nil")
+	}
+}
+
+func TestClientKeepalive_JSONTags(t *testing.T) {
+	in := &TargetConfig{
+		Name:    "r1",
+		Address: "127.0.0.1:57400",
+		GRPCKeepalive: &ClientKeepalive{
+			Time:                10 * time.Second,
+			Timeout:             2 * time.Second,
+			PermitWithoutStream: true,
+		},
+	}
+	b, err := json.Marshal(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := string(b)
+	for _, key := range []string{`"time":`, `"timeout":`, `"permit-without-stream":`} {
+		if !strings.Contains(got, key) {
+			t.Fatalf("missing %s in %s", key, got)
+		}
+	}
+	for _, key := range []string{`"Time":`, `"Timeout":`, `"PermitWithoutStream":`} {
+		if strings.Contains(got, key) {
+			t.Fatalf("exported JSON key %s in %s", key, got)
+		}
 	}
 }
 

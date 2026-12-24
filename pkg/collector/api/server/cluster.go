@@ -119,6 +119,8 @@ func (s *Server) handleClusterRebalance(w http.ResponseWriter, r *http.Request) 
 		_ = json.NewEncoder(w).Encode(APIErrors{Errors: []string{"not leader"}})
 		return
 	}
+	s.applyLock.RLock()
+	defer s.applyLock.RUnlock()
 	err = s.clusterManager.RebalanceTargetsV2()
 	if err != nil {
 		w.WriteHeader(http.StatusBadRequest)
@@ -207,6 +209,8 @@ func (s *Server) handleClusteringLeaderDelete(w http.ResponseWriter, r *http.Req
 		_ = json.NewEncoder(w).Encode(APIErrors{Errors: []string{"not leader"}})
 		return
 	}
+	s.applyLock.RLock()
+	defer s.applyLock.RUnlock()
 	err = s.clusterManager.WithdrawLeader(r.Context(), 30*time.Second)
 	if err != nil {
 		w.WriteHeader(http.StatusInternalServerError)
@@ -297,6 +301,8 @@ func (s *Server) handleClusteringDrainInstance(w http.ResponseWriter, r *http.Re
 		_ = json.NewEncoder(w).Encode(APIErrors{Errors: []string{"not leader"}})
 		return
 	}
+	s.applyLock.RLock()
+	defer s.applyLock.RUnlock()
 	err = s.clusterManager.DrainMember(r.Context(), id)
 	if err != nil {
 		w.WriteHeader(http.StatusInternalServerError)
