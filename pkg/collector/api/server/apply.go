@@ -4,56 +4,37 @@ import (
 	"compress/gzip"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
+	"reflect"
+	"slices"
+	"strings"
 
 	"github.com/mitchellh/mapstructure"
 	"github.com/openconfig/gnmic/pkg/api/types"
 	"github.com/openconfig/gnmic/pkg/config"
+	zstore "github.com/zestor-dev/zestor/store"
 )
 
-// Apply request is a request to apply the configuration to the collector.
-// Any object that is not provided in the request is deleted.
+// ConfigApplyRequest replaces the collector's static configuration. Omitted
+// resources are deleted, except for targets managed by the tunnel server.
 type ConfigApplyRequest struct {
-	Targets             map[string]*types.TargetConfig       `json:"targets" mapstructure:"targets"`
-	Subscriptions       map[string]*types.SubscriptionConfig `json:"subscriptions" mapstructure:"subscriptions"`
-	Outputs             map[string]map[string]any            `json:"outputs" mapstructure:"outputs"`
-	Inputs              map[string]map[string]any            `json:"inputs" mapstructure:"inputs"`
-	Processors          map[string]map[string]any            `json:"processors" mapstructure:"processors"`
-	TunnelTargetMatches map[string]*config.TunnelTargetMatch `json:"tunnel-target-matches" mapstructure:"tunnel-target-matches"`
-}
-
-func validateApplyRequest(req *ConfigApplyRequest) error {
-	if len(req.Targets) == 0 && len(req.Subscriptions) == 0 &&
-		len(req.Outputs) == 0 && len(req.Inputs) == 0 &&
-		len(req.Processors) == 0 &&
-		len(req.TunnelTargetMatches) == 0 {
-		return nil // valid reset request
-	}
-	if len(req.Targets) > 0 && len(req.Subscriptions) == 0 {
-		return errors.New("if targets are provided, at least one subscription is required")
-	}
-	if len(req.TunnelTargetMatches) > 0 && len(req.Subscriptions) == 0 {
-		return errors.New("if tunnel-target-matches are provided, at least one subscription is required")
-	}
-	if len(req.Inputs) > 0 && len(req.Outputs) == 0 {
-		return errors.New("if inputs are provided, at least one output is required")
-	}
-	// TODO: validate each config
-	// TODO: validate references
-	return nil
+	Targets             map[string]*types.TargetConfig       `json:"targets,omitempty" mapstructure:"targets"`
+	Subscriptions       map[string]*types.SubscriptionConfig `json:"subscriptions,omitempty" mapstructure:"subscriptions"`
+	Outputs             map[string]map[string]any            `json:"outputs,omitempty" mapstructure:"outputs"`
+	Inputs              map[string]map[string]any            `json:"inputs,omitempty" mapstructure:"inputs"`
+	Processors          map[string]map[string]any            `json:"processors,omitempty" mapstructure:"processors"`
+	TunnelTargetMatches map[string]*config.TunnelTargetMatch `json:"tunnel-target-matches,omitempty" mapstructure:"tunnel-target-matches"`
 }
 
 func (s *Server) handleConfigApply(w http.ResponseWriter, r *http.Request) {
-	s.applyLock.Lock()
-	defer s.applyLock.Unlock()
-
 	var reader io.Reader = r.Body
 	// if content is gzip, decompress it
 	if r.Header.Get("Content-Encoding") == "gzip" {
 		gz, err := gzip.NewReader(r.Body)
 		if err != nil {
-			w.WriteHeader(http.StatusInternalServerError)
+			w.WriteHeader(http.StatusBadRequest)
 			json.NewEncoder(w).Encode(APIErrors{Errors: []string{"gzip error: " + err.Error()}})
 			return
 		}
@@ -73,201 +54,151 @@ func (s *Server) handleConfigApply(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(APIErrors{Errors: []string{"validate error: " + err.Error()}})
 		return
 	}
-	// delete subscriptions
-	existingSubscriptions, err := s.store.Config.Keys("subscriptions")
-	if err != nil {
+	if err := s.applyConfig(req); err != nil {
 		w.WriteHeader(http.StatusInternalServerError)
-		json.NewEncoder(w).Encode(APIErrors{Errors: []string{"get subscriptions error: " + err.Error()}})
+		json.NewEncoder(w).Encode(APIErrors{Errors: []string{err.Error()}})
 		return
 	}
-	for _, name := range existingSubscriptions {
-		if _, ok := req.Subscriptions[name]; !ok {
-			_, _, err := s.store.Config.Delete("subscriptions", name)
-			if err != nil {
-				w.WriteHeader(http.StatusInternalServerError)
-				json.NewEncoder(w).Encode(APIErrors{Errors: []string{err.Error()}})
-				return
-			}
-		}
-	}
-	// delete targets (skip tunnel-created targets which have TunnelTargetType set)
-	existingTargets, err := s.store.Config.List("targets", func(_ string, val any) bool {
-		// only include non-tunnel targets (TunnelTargetType == "")
-		if tc, ok := val.(*types.TargetConfig); ok {
-			return tc.TunnelTargetType == ""
-		}
-		return true
-	})
-	if err != nil {
-		w.WriteHeader(http.StatusInternalServerError)
-		json.NewEncoder(w).Encode(APIErrors{Errors: []string{"get targets error: " + err.Error()}})
-		return
-	}
-	for name := range existingTargets {
-		if _, ok := req.Targets[name]; !ok {
-			_, _, err := s.store.Config.Delete("targets", name)
-			if err != nil {
-				w.WriteHeader(http.StatusInternalServerError)
-				json.NewEncoder(w).Encode(APIErrors{Errors: []string{"delete target error: " + err.Error()}})
-				return
-			}
-		}
-	}
-	// delete inputs
-	existingInputs, err := s.store.Config.Keys("inputs")
-	if err != nil {
-		w.WriteHeader(http.StatusInternalServerError)
-		json.NewEncoder(w).Encode(APIErrors{Errors: []string{"get inputs error: " + err.Error()}})
-		return
-	}
-	for _, name := range existingInputs {
-		if _, ok := req.Inputs[name]; !ok {
-			_, _, err := s.store.Config.Delete("inputs", name)
-			if err != nil {
-				w.WriteHeader(http.StatusInternalServerError)
-				json.NewEncoder(w).Encode(APIErrors{Errors: []string{"delete input error: " + err.Error()}})
-				return
-			}
-		}
-	}
-	// delete outputs
-	existingOutputs, err := s.store.Config.Keys("outputs")
-	if err != nil {
-		w.WriteHeader(http.StatusInternalServerError)
-		json.NewEncoder(w).Encode(APIErrors{Errors: []string{"get outputs error: " + err.Error()}})
-		return
-	}
-	for _, name := range existingOutputs {
-		if _, ok := req.Outputs[name]; !ok {
-			_, _, err := s.store.Config.Delete("outputs", name)
-			if err != nil {
-				w.WriteHeader(http.StatusInternalServerError)
-				json.NewEncoder(w).Encode(APIErrors{Errors: []string{"delete output error: " + err.Error()}})
-				return
-			}
-		}
-	}
-	// delete processors
-	existingProcessors, err := s.store.Config.Keys("processors")
-	if err != nil {
-		w.WriteHeader(http.StatusInternalServerError)
-		json.NewEncoder(w).Encode(APIErrors{Errors: []string{"get processors error: " + err.Error()}})
-		return
-	}
-	for _, name := range existingProcessors {
-		if _, ok := req.Processors[name]; !ok {
-			_, _, err := s.store.Config.Delete("processors", name)
-			if err != nil {
-				w.WriteHeader(http.StatusInternalServerError)
-				json.NewEncoder(w).Encode(APIErrors{Errors: []string{"delete processor error: " + err.Error()}})
-				return
-			}
-		}
-	}
-	// delete tunnel-target-matches
-	existingTunnelTargetMatches, err := s.store.Config.Keys("tunnel-target-matches")
-	if err != nil {
-		w.WriteHeader(http.StatusInternalServerError)
-		json.NewEncoder(w).Encode(APIErrors{Errors: []string{"get tunnel-target-matches error: " + err.Error()}})
-		return
-	}
-	for _, name := range existingTunnelTargetMatches {
-		if _, ok := req.TunnelTargetMatches[name]; !ok {
-			_, _, err := s.store.Config.Delete("tunnel-target-matches", name)
-			if err != nil {
-				w.WriteHeader(http.StatusInternalServerError)
-				json.NewEncoder(w).Encode(APIErrors{Errors: []string{"delete tunnel-target-match error: " + err.Error()}})
-				return
-			}
-		}
-	}
-	//
-	// apply subscriptions
-	for name, cfg := range req.Subscriptions {
-		_, err = s.store.Config.Set("subscriptions", name, cfg)
-		if err != nil {
-			w.WriteHeader(http.StatusInternalServerError)
-			json.NewEncoder(w).Encode(APIErrors{Errors: []string{"set subscription error: " + err.Error()}})
-			return
-		}
-	}
-	// apply processors
-	for name, cfg := range req.Processors {
-		_, err = s.store.Config.Set("processors", name, cfg)
-		if err != nil {
-			w.WriteHeader(http.StatusInternalServerError)
-			json.NewEncoder(w).Encode(APIErrors{Errors: []string{"set processor error: " + err.Error()}})
-			return
-		}
-	}
-	// apply outputs
-	for name, cfg := range req.Outputs {
-		_, err = s.store.Config.Set("outputs", name, cfg)
-		if err != nil {
-			w.WriteHeader(http.StatusInternalServerError)
-			json.NewEncoder(w).Encode(APIErrors{Errors: []string{"set output error: " + err.Error()}})
-			return
-		}
-	}
-	// apply targets
-	for name, cfg := range req.Targets {
-		_, err = s.store.Config.Set("targets", name, cfg)
-		if err != nil {
-			w.WriteHeader(http.StatusInternalServerError)
-			json.NewEncoder(w).Encode(APIErrors{Errors: []string{"set target error: " + err.Error()}})
-			return
-		}
-	}
-	// apply inputs
-	for name, cfg := range req.Inputs {
-		_, err = s.store.Config.Set("inputs", name, cfg)
-		if err != nil {
-			w.WriteHeader(http.StatusInternalServerError)
-			json.NewEncoder(w).Encode(APIErrors{Errors: []string{"set input error: " + err.Error()}})
-			return
-		}
-	}
-	// apply tunnel-target-matches
-	for name, cfg := range req.TunnelTargetMatches {
-		_, err = s.store.Config.Set("tunnel-target-matches", name, cfg)
-		if err != nil {
-			w.WriteHeader(http.StatusInternalServerError)
-			json.NewEncoder(w).Encode(APIErrors{Errors: []string{"set tunnel-target-match error: " + err.Error()}})
-			return
-		}
-	}
-
 	w.WriteHeader(http.StatusOK)
 }
 
+// The empty object is a reset. Check the envelope before decoding resources so
+// that omitted, misspelled, repeated and null sections remain distinguishable.
 func decodeRequest(reader io.Reader) (*ConfigApplyRequest, error) {
 	dec := json.NewDecoder(reader)
-	reqMap := make(map[string]any)
-	err := dec.Decode(&reqMap)
+	token, err := dec.Token()
 	if err != nil {
 		return nil, err
 	}
-	req, err := decodeRequestMap(reqMap)
+	if token != json.Delim('{') {
+		return nil, errors.New("expected a configuration object")
+	}
+	sections := make(map[string]any)
+	for dec.More() {
+		token, err := dec.Token()
+		if err != nil {
+			return nil, err
+		}
+		kind := token.(string)
+		if _, exists := sections[kind]; exists {
+			return nil, fmt.Errorf("duplicate section %q", kind)
+		}
+		var entries map[string]map[string]any
+		if err := dec.Decode(&entries); err != nil {
+			return nil, fmt.Errorf("%s: %w", kind, err)
+		}
+		if entries == nil {
+			return nil, fmt.Errorf("%s must be an object", kind)
+		}
+		for name, cfg := range entries {
+			if strings.TrimSpace(name) == "" || cfg == nil {
+				return nil, fmt.Errorf("%s: expected a named configuration object, got %q", kind, name)
+			}
+		}
+		sections[kind] = entries
+	}
+	if _, err := dec.Token(); err != nil {
+		return nil, err
+	}
+	// Read to EOF to catch trailing data and verify the gzip trailer.
+	if _, err := dec.Token(); err == nil {
+		return nil, errors.New("expected exactly one configuration object")
+	} else if err != io.EOF {
+		return nil, err
+	}
+	req := new(ConfigApplyRequest)
+	decoder, err := mapstructure.NewDecoder(&mapstructure.DecoderConfig{
+		DecodeHook:  mapstructure.StringToTimeDurationHookFunc(),
+		ErrorUnused: true,
+		MatchName:   func(key, field string) bool { return key == field },
+		Result:      req,
+	})
 	if err != nil {
+		return nil, err
+	}
+	if err := decoder.Decode(sections); err != nil {
 		return nil, err
 	}
 	return req, nil
 }
 
-func decodeRequestMap(reqMap map[string]any) (*ConfigApplyRequest, error) {
-	req := new(ConfigApplyRequest)
-	mdec, err := mapstructure.NewDecoder(
-		&mapstructure.DecoderConfig{
-			DecodeHook: mapstructure.StringToTimeDurationHookFunc(),
-			Result:     req,
-		},
-	)
+// A nil value represents an absent key. The decoder rejects null resources.
+type configChange struct {
+	kind, name    string
+	before, after any
+}
+
+func (c configChange) write(store zstore.ReadWriter[any]) error {
+	// Discovery can change a target outside the HTTP API. Check both the
+	// forward and rollback paths before replacing a newer value.
+	current, exists, err := store.Get(c.kind, c.name)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	err = mdec.Decode(reqMap)
+	if exists != (c.before != nil) || !reflect.DeepEqual(current, c.before) {
+		return errors.New("configuration changed concurrently")
+	}
+	if c.after == nil {
+		_, _, err = store.Delete(c.kind, c.name)
+	} else {
+		_, err = store.Set(c.kind, c.name, c.after)
+	}
+	return err
+}
+
+type applyPlan struct {
+	writes, deletions []configChange
+}
+
+func planSection[T any](plan *applyPlan, kind string, old map[string]any, desired map[string]T) {
+	for name, cfg := range desired {
+		if !reflect.DeepEqual(old[name], cfg) {
+			plan.writes = append(plan.writes, configChange{kind, name, old[name], cfg})
+		}
+	}
+	for name, cfg := range old {
+		if _, keep := desired[name]; keep {
+			continue
+		}
+		if tc, ok := cfg.(*types.TargetConfig); ok && tc != nil && tc.TunnelTargetType != "" {
+			continue
+		}
+		plan.deletions = append(plan.deletions, configChange{kind, name, cfg, nil})
+	}
+}
+
+func (s *Server) applyConfig(req *ConfigApplyRequest) error {
+	s.applyLock.Lock()
+	defer s.applyLock.Unlock()
+	store := s.store.Config
+	old, err := store.GetAll()
 	if err != nil {
-		return nil, err
+		return fmt.Errorf("read current configuration: %w", err)
 	}
-	return req, nil
+	// Install dependencies first. Remove obsolete dependents before their
+	// dependencies, and only after every replacement has been written.
+	var plan applyPlan
+	planSection(&plan, "processors", old["processors"], req.Processors)
+	planSection(&plan, "outputs", old["outputs"], req.Outputs)
+	planSection(&plan, "subscriptions", old["subscriptions"], req.Subscriptions)
+	planSection(&plan, "targets", old["targets"], req.Targets)
+	planSection(&plan, "inputs", old["inputs"], req.Inputs)
+	planSection(&plan, tunnelTargetMatchesPath, old[tunnelTargetMatchesPath], req.TunnelTargetMatches)
+	slices.Reverse(plan.deletions)
+	changes := append(plan.writes, plan.deletions...)
+	for i, c := range changes {
+		if err := c.write(store); err != nil {
+			result := fmt.Errorf("apply %s %q: %w", c.kind, c.name, err)
+			// The store has no transaction primitive. Undo successful changes
+			// in reverse order and report every conflict or restoration error.
+			for _, done := range slices.Backward(changes[:i]) {
+				done.before, done.after = done.after, done.before
+				if err := done.write(store); err != nil {
+					result = errors.Join(result, fmt.Errorf("rollback %s %q: %w", done.kind, done.name, err))
+				}
+			}
+			return result
+		}
+	}
+	return nil
 }

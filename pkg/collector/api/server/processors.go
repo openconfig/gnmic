@@ -131,6 +131,8 @@ func (s *Server) handleConfigProcessorsPost(w http.ResponseWriter, r *http.Reque
 	storeCfg := map[string]any{
 		cfg.Type: cfg.Config,
 	}
+	s.applyLock.RLock()
+	defer s.applyLock.RUnlock()
 	_, err = s.store.Config.Set("processors", cfg.Name, storeCfg)
 	if err != nil {
 		w.WriteHeader(http.StatusInternalServerError)
@@ -143,6 +145,8 @@ func (s *Server) handleConfigProcessorsPost(w http.ResponseWriter, r *http.Reque
 func (s *Server) handleConfigProcessorsDelete(w http.ResponseWriter, r *http.Request) {
 	vars := mux.Vars(r)
 	id := vars["id"]
+	s.applyLock.RLock()
+	defer s.applyLock.RUnlock()
 	if s.outputsManager.ProcessorInUse(id) {
 		w.WriteHeader(http.StatusBadRequest)
 		json.NewEncoder(w).Encode(APIErrors{Errors: []string{"processor is in use by outputs"}})

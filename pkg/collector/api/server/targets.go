@@ -128,6 +128,8 @@ func (s *Server) handleConfigTargetsPost(w http.ResponseWriter, r *http.Request)
 		json.NewEncoder(w).Encode(APIErrors{Errors: []string{"target address is required"}})
 		return
 	}
+	s.applyLock.RLock()
+	defer s.applyLock.RUnlock()
 	// validate subscriptions
 	for _, sub := range tc.Subscriptions {
 		_, ok, err := s.store.Config.Get("subscriptions", sub)
@@ -198,6 +200,8 @@ func (s *Server) handleConfigTargetsSubscriptionsPatch(w http.ResponseWriter, r 
 			return
 		}
 	}
+	s.applyLock.RLock()
+	defer s.applyLock.RUnlock()
 	// ensure subscriptions exist
 	for _, sub := range subs {
 		_, ok, err := s.store.Config.Get("subscriptions", sub)
@@ -264,6 +268,8 @@ func (s *Server) handleConfigTargetsOutputsPatch(w http.ResponseWriter, r *http.
 			return
 		}
 	}
+	s.applyLock.RLock()
+	defer s.applyLock.RUnlock()
 	// ensure outputs exist
 	for _, out := range outs {
 		_, ok, err := s.store.Config.Get("outputs", out)
@@ -303,6 +309,8 @@ func (s *Server) handleConfigTargetsOutputsPatch(w http.ResponseWriter, r *http.
 func (s *Server) handleConfigTargetsDelete(w http.ResponseWriter, r *http.Request) {
 	vars := mux.Vars(r)
 	id := vars["id"]
+	s.applyLock.RLock()
+	defer s.applyLock.RUnlock()
 	_, _, err := s.store.Config.Delete("targets", id)
 	if err != nil {
 		w.WriteHeader(http.StatusInternalServerError)
@@ -399,6 +407,8 @@ func (s *Server) setTargetIntendedState(w http.ResponseWriter, id, state string)
 		json.NewEncoder(w).Encode(APIErrors{Errors: []string{"target state is required"}})
 		return
 	}
+	s.applyLock.RLock()
+	defer s.applyLock.RUnlock()
 	mt := s.targetsManager.Lookup(id)
 	if mt == nil {
 		w.WriteHeader(http.StatusNotFound)

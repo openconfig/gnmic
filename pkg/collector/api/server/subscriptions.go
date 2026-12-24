@@ -117,6 +117,8 @@ func (s *Server) handleConfigSubscriptionsPost(w http.ResponseWriter, r *http.Re
 		json.NewEncoder(w).Encode(APIErrors{Errors: []string{err.Error()}})
 		return
 	}
+	s.applyLock.RLock()
+	defer s.applyLock.RUnlock()
 	_, err = s.store.Config.Set("subscriptions", sub.Name, sub)
 	if err != nil {
 		w.WriteHeader(http.StatusInternalServerError)
@@ -130,6 +132,8 @@ func (s *Server) handleConfigSubscriptionsPost(w http.ResponseWriter, r *http.Re
 func (s *Server) handleConfigSubscriptionsDelete(w http.ResponseWriter, r *http.Request) {
 	vars := mux.Vars(r)
 	id := vars["id"]
+	s.applyLock.RLock()
+	defer s.applyLock.RUnlock()
 	ok, _, err := s.store.Config.Delete("subscriptions", id)
 	if err != nil {
 		w.WriteHeader(http.StatusInternalServerError)
