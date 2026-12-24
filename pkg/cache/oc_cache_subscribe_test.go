@@ -316,6 +316,130 @@ func TestOnChange_ContextCancelClosesAndUnregisters(t *testing.T) {
 	}
 }
 
+// canceling a reader that stopped draining its channel while a cache query is
+// sending to it must end the query. The query holds the read lock of the leaf
+// it is sending, so a stuck send blocks every later write to that leaf.
+func TestSubscribe_ContextCancelDuringBlockedQueryReleasesCache(t *testing.T) {
+	const interval = 20 * time.Millisecond
+	tests := map[string]func(*ReadOpts){
+		"once": func(ro *ReadOpts) {
+			ro.Mode = ReadMode_Once
+		},
+		"sample": func(ro *ReadOpts) {
+			ro.Mode = ReadMode_StreamSample
+			ro.SampleInterval = interval
+		},
+		"sample_suppress_redundant": func(ro *ReadOpts) {
+			ro.Mode = ReadMode_StreamSample
+			ro.SampleInterval = interval
+			ro.SuppressRedundant = true
+		},
+		"on_change_initial_state": func(*ReadOpts) {},
+		"on_change_heartbeat": func(ro *ReadOpts) {
+			ro.UpdatesOnly = true
+			ro.HeartbeatInterval = interval
+		},
+	}
+	for name, setOpts := range tests {
+		t.Run(name, func(t *testing.T) {
+			c := newTestCache()
+			// current timestamps: once and sample reads skip expired leaves.
+			c.Write(context.Background(), "s1", subUpdate("t1", time.Now().UnixNano(), "name"))
+
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			ro := onChangeOpts("t1", false)
+			setOpts(ro)
+			ch := c.Subscribe(ctx, ro)
+			// let the query block on ch, then leave without draining it.
+			time.Sleep(settle)
+			cancel()
+
+			writeDone := make(chan struct{})
+			go func() {
+				c.Write(context.Background(), "s1", subUpdate("t1", time.Now().UnixNano(), "name"))
+				close(writeDone)
+			}()
+			select {
+			case <-writeDone:
+			case <-time.After(time.Second):
+				t.Fatalf("write blocked by a query whose reader was canceled")
+			}
+
+			select {
+			case n, ok := <-ch:
+				if ok {
+					t.Fatalf("expected closed channel after context cancel, got %v", n)
+				}
+			case <-time.After(time.Second):
+				t.Fatalf("subscriber channel not closed after context cancel")
+			}
+		})
+	}
+}
+
+// reading a leaf while it is being written must not deadlock, even though the
+// reader keeps draining its channel. The query already holds the read lock of
+// the leaf when it calls back, so locking it again in the callback deadlocks
+// as soon as a writer is waiting in between.
+func TestSubscribe_QueryDuringWritesDoesNotDeadlock(t *testing.T) {
+	for _, mode := range []string{ReadMode_Once, ReadMode_StreamOnChange} {
+		t.Run(mode, func(t *testing.T) {
+			c := newTestCache()
+			c.Write(context.Background(), "s1", subUpdate("t1", time.Now().UnixNano(), "name"))
+
+			stop := make(chan struct{})
+			writerDone := make(chan struct{})
+			go func() {
+				defer close(writerDone)
+				for {
+					select {
+					case <-stop:
+						return
+					default:
+						c.Write(context.Background(), "s1", subUpdate("t1", time.Now().UnixNano(), "name"))
+					}
+				}
+			}()
+
+			readersDone := make(chan struct{})
+			go func() {
+				defer close(readersDone)
+				var wg sync.WaitGroup
+				for range 4 {
+					wg.Add(1)
+					go func() {
+						defer wg.Done()
+						for range 2000 {
+							ctx, cancel := context.WithCancel(context.Background())
+							ro := onChangeOpts("t1", false)
+							ro.Mode = mode
+							ch := c.Subscribe(ctx, ro)
+							<-ch
+							cancel()
+							for range ch {
+							}
+						}
+					}()
+				}
+				wg.Wait()
+			}()
+
+			select {
+			case <-readersDone:
+			case <-time.After(20 * time.Second):
+				t.Fatalf("readers deadlocked with a concurrent writer")
+			}
+			close(stop)
+			select {
+			case <-writerDone:
+			case <-time.After(time.Second):
+				t.Fatalf("writer deadlocked with concurrent readers")
+			}
+		})
+	}
+}
+
 // canceling an on-change subscriber that is not draining its channel while a
 // Write is in progress must unblock the writer, close the channel, and leave
 // the shared match tree usable for unrelated writes.

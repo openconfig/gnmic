@@ -200,6 +200,25 @@ func (gc *gnmiCache) subscribe(ctx context.Context, ro *ReadOpts, ch chan *Notif
 	}
 }
 
+// send delivers n to a reader, or returns the context error once ctx is done.
+// Every send to a reader must go through it: most of them run while a lock of
+// the cache or match tree is held, so blocking on a reader that is gone would
+// block the writers too.
+func send(ctx context.Context, ch chan<- *Notification, n *Notification) error {
+	// select picks randomly when both cases are ready: check ctx first so that
+	// a send starting after ctx is done is skipped. This is best effort: if ctx
+	// is done between this check and the select, n can still be delivered.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	select {
+	case ch <- n:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
 func (gc *gnmiCache) handleSingleQuery(ctx context.Context, ro *ReadOpts, ch chan *Notification) {
 	if gc.debug {
 		gc.logger.Debug("running single query", "target", ro.Target)
@@ -226,15 +245,20 @@ func (gc *gnmiCache) handleSingleQuery(ctx context.Context, ro *ReadOpts, ch cha
 				fp, err := path.CompletePath(p, nil)
 				if err != nil {
 					gc.logger.Error("failed to generate CompletePath", "path", p)
-					ch <- &Notification{Name: name, Err: err}
+					_ = send(ctx, ch, &Notification{Name: name, Err: err})
 					return
 				}
 				err = c.c.Query(ro.Target, fp,
-					func(_ []string, l *ctree.Leaf, _ interface{}) error {
-						if err != nil {
+					func(_ []string, _ *ctree.Leaf, v interface{}) error {
+						// stop scanning once the reader is gone: expired leaves
+						// and suppressed updates never reach send.
+						if err := ctx.Err(); err != nil {
 							return err
 						}
-						switch gl := l.Value().(type) {
+						// Use v, not Leaf.Value(): the query already holds the
+						// leaf read lock, taking it again deadlocks if a writer
+						// is waiting for it.
+						switch gl := v.(type) {
 						case *gnmi.Notification:
 							// Get drops these in read(). ONCE and SAMPLE share this
 							// query, so a stale leaf must not be replayed here either.
@@ -248,8 +272,7 @@ func (gc *gnmiCache) handleSingleQuery(ctx context.Context, ro *ReadOpts, ch cha
 							}
 							//no suppress redundant, send to channel and return
 							if !ro.SuppressRedundant {
-								ch <- &Notification{Name: name, Notification: gl}
-								return nil
+								return send(ctx, ch, &Notification{Name: name, Notification: gl})
 							}
 							// suppress redundant part
 							if ro.lastSent == nil {
@@ -266,13 +289,16 @@ func (gc *gnmiCache) handleSingleQuery(ctx context.Context, ro *ReadOpts, ch cha
 								sv, ok := ro.lastSent[valXPath]
 								ro.m.RUnlock()
 								if !ok || !proto.Equal(sv, upd.Val) {
-									ch <- &Notification{
+									err := send(ctx, ch, &Notification{
 										Name: name,
 										Notification: &gnmi.Notification{
 											Timestamp: gl.GetTimestamp(),
 											Prefix:    gl.GetPrefix(),
 											Update:    []*gnmi.Update{upd},
 										},
+									})
+									if err != nil {
+										return err
 									}
 									ro.m.Lock()
 									ro.lastSent[valXPath] = upd.Val
@@ -281,22 +307,26 @@ func (gc *gnmiCache) handleSingleQuery(ctx context.Context, ro *ReadOpts, ch cha
 							}
 
 							if gl.GetDelete() != nil {
-								ch <- &Notification{
+								return send(ctx, ch, &Notification{
 									Name: name,
 									Notification: &gnmi.Notification{
 										Timestamp: gl.GetTimestamp(),
 										Prefix:    gl.GetPrefix(),
 										Delete:    gl.GetDelete(),
 									},
-								}
+								})
 							}
 							return nil
 						}
 						return nil
 					})
 				if err != nil {
+					if ctx.Err() != nil {
+						// the reader is gone, this is not a query failure.
+						return
+					}
 					gc.logger.Error("target failed internal cache query", "target", ro.Target, "err", err)
-					ch <- &Notification{Name: name, Err: err}
+					_ = send(ctx, ch, &Notification{Name: name, Err: err})
 					return
 				}
 			}
@@ -346,10 +376,7 @@ func (gc *gnmiCache) handleOnChangeQuery(ctx context.Context, ro *ReadOpts, ch c
 		cp, err := path.CompletePath(p, nil)
 		if err != nil {
 			gc.logger.Error("failed to generate CompletePath", "path", p)
-			select {
-			case ch <- &Notification{Err: err}:
-			case <-ctx.Done():
-			}
+			_ = send(ctx, ch, &Notification{Err: err})
 			return
 		}
 		// live updates: [subscription, target, path...]
@@ -370,14 +397,11 @@ func (gc *gnmiCache) handleOnChangeQuery(ctx context.Context, ro *ReadOpts, ch c
 					continue
 				}
 				err = c.c.Query(ro.Target, cp,
-					func(_ []string, l *ctree.Leaf, _ interface{}) error {
-						switch gl := l.Value().(type) {
+					func(_ []string, _ *ctree.Leaf, v interface{}) error {
+						// v, not Leaf.Value(): see handleSingleQuery.
+						switch gl := v.(type) {
 						case *gnmi.Notification:
-							select {
-							case ch <- &Notification{Name: name, Notification: gl}:
-							case <-ctx.Done():
-								return ctx.Err()
-							}
+							return send(ctx, ch, &Notification{Name: name, Notification: gl})
 						}
 						return nil
 					})
@@ -386,10 +410,7 @@ func (gc *gnmiCache) handleOnChangeQuery(ctx context.Context, ro *ReadOpts, ch c
 						return
 					}
 					gc.logger.Error("failed to run cache query", "subscription", name, "target", ro.Target, "path", cp, "err", err)
-					select {
-					case ch <- &Notification{Name: name, Err: err}:
-					case <-ctx.Done():
-					}
+					_ = send(ctx, ch, &Notification{Name: name, Err: err})
 					return
 				}
 			}
@@ -523,12 +544,9 @@ func (m *matchClient) Update(n interface{}) {
 	}
 	switch v := u.leaf.Value().(type) {
 	case *gnmi.Notification:
-		select {
-		case m.ch <- &Notification{
+		_ = send(m.ctx, m.ch, &Notification{
 			Name:         u.sub,
 			Notification: v,
-		}:
-		case <-m.ctx.Done():
-		}
+		})
 	}
 }
