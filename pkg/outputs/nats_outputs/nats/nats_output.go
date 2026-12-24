@@ -69,7 +69,7 @@ type NatsOutput struct {
 	cfg    *atomic.Pointer[Config]
 	dynCfg *atomic.Pointer[dynConfig]
 	// root context
-	ctx       context.Context
+	rootCtx   context.Context
 	cancelFn  context.CancelFunc
 	msgChan   *atomic.Pointer[chan *outputs.ProtoMsg]    // atomic channel swaps
 	eventChan *atomic.Pointer[chan *formatters.EventMsg] // event-format input path
@@ -222,10 +222,12 @@ func (n *NatsOutput) Init(ctx context.Context, name string, cfg map[string]inter
 	n.dynCfg.Store(dc)
 
 	// initialize context
-	n.ctx, n.cancelFn = context.WithCancel(ctx)
+	n.rootCtx = ctx
+	runCtx, cancel := context.WithCancel(n.rootCtx)
+	n.cancelFn = cancel
 	n.wg.Add(newCfg.NumWorkers)
 	for i := 0; i < newCfg.NumWorkers; i++ {
-		go n.worker(n.ctx, i, n.wg)
+		go n.worker(runCtx, i, n.wg)
 	}
 
 	return nil
@@ -344,7 +346,7 @@ func (n *NatsOutput) Update(ctx context.Context, cfg map[string]any) error {
 			}
 		}
 
-		runCtx, cancel := context.WithCancel(n.ctx)
+		runCtx, cancel := context.WithCancel(n.rootCtx)
 		newWG := new(sync.WaitGroup)
 		// save old pointers
 		oldCancel := n.cancelFn
@@ -360,8 +362,8 @@ func (n *NatsOutput) Update(ctx context.Context, cfg map[string]any) error {
 		n.msgChan.Store(&newMsgChan)
 		n.eventChan.Store(&newEventChan)
 
-		n.wg.Add(currCfg.NumWorkers)
-		for i := 0; i < currCfg.NumWorkers; i++ {
+		n.wg.Add(newCfg.NumWorkers)
+		for i := 0; i < newCfg.NumWorkers; i++ {
 			go n.worker(runCtx, i, n.wg)
 		}
 		// cancel old workers and loops
@@ -488,10 +490,10 @@ func (n *NatsOutput) Close() error {
 	return nil
 }
 
-func (n *NatsOutput) createNATSConn(c *Config, i int) (*nats.Conn, error) {
+func (n *NatsOutput) createNATSConn(ctx context.Context, c *Config, i int) (*nats.Conn, error) {
 	opts := []nats.Option{
 		nats.Name(fmt.Sprintf("%s-%d", c.Name, i)),
-		nats.SetCustomDialer(n),
+		nats.SetCustomDialer(n.newCustomDialer(ctx)),
 		nats.ReconnectWait(c.ConnectTimeWait),
 		nats.ReconnectBufSize(natsReconnectBufferSize),
 		nats.ErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) {
@@ -529,32 +531,29 @@ func (n *NatsOutput) createNATSConn(c *Config, i int) (*nats.Conn, error) {
 	return nc, nil
 }
 
+type customDialer struct {
+	ctx    context.Context
+	logger *slog.Logger
+}
+
+func (n *NatsOutput) newCustomDialer(ctx context.Context) *customDialer {
+	return &customDialer{ctx: ctx, logger: n.logger}
+}
+
 // Dial //
-func (n *NatsOutput) Dial(network, address string) (net.Conn, error) {
-	ctx, cancel := context.WithCancel(n.ctx)
-	defer cancel()
-
-	for {
-		cfg := n.cfg.Load()
-		n.logger.Debug("attempting to connect", "address", address)
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
+func (d *customDialer) Dial(network, address string) (net.Conn, error) {
+	d.logger.Debug("attempting to connect", "address", address)
+	select {
+	case <-d.ctx.Done():
+		return nil, d.ctx.Err()
+	default:
+		nd := &net.Dialer{}
+		conn, err := nd.DialContext(d.ctx, network, address)
+		if err != nil {
+			return nil, err
 		}
-
-		select {
-		case <-n.ctx.Done():
-			return nil, n.ctx.Err()
-		default:
-			d := &net.Dialer{}
-			conn, err := d.DialContext(ctx, network, address)
-			if err != nil {
-				n.logger.Warn("failed to connect to NATS server", "address", address, "err", err)
-				time.Sleep(cfg.ConnectTimeWait)
-				continue
-			}
-			n.logger.Info("connected to NATS server", "address", address)
-			return conn, nil
-		}
+		d.logger.Info("connected to NATS server", "address", address)
+		return conn, nil
 	}
 }
 
@@ -576,10 +575,14 @@ CRCONN:
 		return
 	}
 	cfg := n.cfg.Load()
-	natsConn, err = n.createNATSConn(cfg, i)
+	natsConn, err = n.createNATSConn(ctx, cfg, i)
 	if err != nil {
 		n.logger.Error("failed to create connection", "worker", workerLogPrefix, "err", err)
-		time.Sleep(cfg.ConnectTimeWait)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(cfg.ConnectTimeWait):
+		}
 		goto CRCONN
 	}
 	for {

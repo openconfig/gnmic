@@ -165,10 +165,11 @@ func (u *udpSock) Init(ctx context.Context, name string, cfg map[string]interfac
 	u.cfg.Store(newCfg)
 
 	u.rootCtx = ctx
-	u.rootCtx, u.cancelFn = context.WithCancel(u.rootCtx)
+	runCtx, cancel := context.WithCancel(u.rootCtx)
+	u.cancelFn = cancel
 
 	u.wg.Add(1)
-	go u.start(u.rootCtx, u.wg)
+	go u.start(runCtx, u.wg)
 
 	u.logger.Info("initialized UDP output", slog.Any("config", u.String()))
 	return nil
