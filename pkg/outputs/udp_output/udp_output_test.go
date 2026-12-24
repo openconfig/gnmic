@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/openconfig/gnmi/proto/gnmi"
 	"github.com/openconfig/gnmic/pkg/outputs"
 	"github.com/zestor-dev/zestor/store"
 	"github.com/zestor-dev/zestor/store/gomap"
@@ -194,4 +195,130 @@ func TestUDP_WriteEarlyReturn(t *testing.T) {
 	}
 	// add small delay to ensure backgrounds settle
 	time.Sleep(10 * time.Millisecond)
+}
+
+func sampleSubscribeResponse(val string) *gnmi.SubscribeResponse {
+	return &gnmi.SubscribeResponse{
+		Response: &gnmi.SubscribeResponse_Update{
+			Update: &gnmi.Notification{
+				Timestamp: 1700000000000000000,
+				Update: []*gnmi.Update{
+					{
+						Path: &gnmi.Path{
+							Elem: []*gnmi.PathElem{{Name: "system"}, {Name: "state"}},
+						},
+						Val: &gnmi.TypedValue{
+							Value: &gnmi.TypedValue_StringVal{StringVal: val},
+						},
+					},
+				},
+			},
+		},
+	}
+}
+
+func readUDPPacket(t *testing.T, conn net.PacketConn, timeout time.Duration) string {
+	t.Helper()
+	if err := conn.SetReadDeadline(time.Now().Add(timeout)); err != nil {
+		t.Fatalf("SetReadDeadline: %v", err)
+	}
+	buf := make([]byte, 65535)
+	n, _, err := conn.ReadFrom(buf)
+	if err != nil {
+		t.Fatalf("ReadFrom: %v", err)
+	}
+	return string(buf[:n])
+}
+
+func TestUDP_UpdateDeliversToNewListener(t *testing.T) {
+	ln1, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen ln1: %v", err)
+	}
+	defer ln1.Close()
+
+	ln2, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen ln2: %v", err)
+	}
+	defer ln2.Close()
+
+	ln3, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen ln3: %v", err)
+	}
+	defer ln3.Close()
+
+	u := &udpSock{}
+	cfg1 := map[string]any{
+		"address":     ln1.LocalAddr().String(),
+		"format":      "json",
+		"buffer-size": 1,
+	}
+	if err := u.Init(context.Background(), "udp-update", cfg1, outputs.WithConfigStore(newStore())); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	defer func() {
+		done := make(chan struct{})
+		go func() {
+			_ = u.Close()
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+			t.Errorf("Close timed out")
+		}
+	}()
+
+	writeWithTimeout := func(val string) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		u.Write(ctx, sampleSubscribeResponse(val), outputs.Meta{"source": "r1", "subscription-name": "sub1"})
+		if ctx.Err() != nil {
+			t.Fatalf("Write(%q) stalled: %v", val, ctx.Err())
+		}
+	}
+
+	writeWithTimeout("before-update")
+	if got := readUDPPacket(t, ln1, 2*time.Second); !strings.Contains(got, "before-update") {
+		t.Fatalf("ln1 packet = %q, want substring %q", got, "before-update")
+	}
+
+	// Update address (restarts worker without swapping channel).
+	cfg2 := map[string]any{
+		"address":     ln2.LocalAddr().String(),
+		"format":      "json",
+		"buffer-size": 1,
+	}
+	if err := u.Update(context.Background(), cfg2); err != nil {
+		t.Fatalf("Update address: %v", err)
+	}
+
+	// Write more messages than buffer-size to prove the new worker is actively
+	// draining the buffer and delivering to ln2 rather than stalling Write.
+	for _, msg := range []string{"after-addr-1", "after-addr-2", "after-addr-3"} {
+		writeWithTimeout(msg)
+		if got := readUDPPacket(t, ln2, 2*time.Second); !strings.Contains(got, msg) {
+			t.Fatalf("ln2 packet = %q, want substring %q", got, msg)
+		}
+	}
+
+	// Second Update changing both address and buffer-size (channel swap + restart).
+	cfg3 := map[string]any{
+		"address":     ln3.LocalAddr().String(),
+		"format":      "json",
+		"buffer-size": 4,
+	}
+	if err := u.Update(context.Background(), cfg3); err != nil {
+		t.Fatalf("Update address+buffer: %v", err)
+	}
+
+	for _, msg := range []string{"after-buf-1", "after-buf-2"} {
+		writeWithTimeout(msg)
+		if got := readUDPPacket(t, ln3, 2*time.Second); !strings.Contains(got, msg) {
+			t.Fatalf("ln3 packet = %q, want substring %q", got, msg)
+		}
+	}
 }
