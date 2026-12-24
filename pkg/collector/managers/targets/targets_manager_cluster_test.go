@@ -324,23 +324,29 @@ func TestReconcile_appliesStoredConfigToRunningTarget(t *testing.T) {
 	if _, err := tm.store.Config.Set("targets", "sw1", stored); err != nil {
 		t.Fatal(err)
 	}
-	tm.targets["sw1"] = newManagedTarget("sw1", &types.TargetConfig{
+	mt := newManagedTarget("sw1", &types.TargetConfig{
 		Name:          "sw1",
 		Address:       "127.0.0.1:1",
 		Subscriptions: []string{"ifaces", "removed"},
 	}, nil)
+	mt.appliedSubscriptions = []string{"ifaces", "removed"}
+	tm.targets["sw1"] = mt
 
 	tm.reconcile()
 
-	mt := tm.Lookup("sw1")
+	mt = tm.Lookup("sw1")
 	if mt == nil {
 		t.Fatal("target sw1 is not running")
 	}
 	mt.RLock()
 	got := slices.Clone(mt.T.Config.Subscriptions)
+	applied := slices.Clone(mt.appliedSubscriptions)
 	mt.RUnlock()
 	if !slices.Equal(got, stored.Subscriptions) {
 		t.Errorf("running subscriptions = %v, want %v", got, stored.Subscriptions)
+	}
+	if !slices.Equal(applied, stored.Subscriptions) {
+		t.Errorf("applied subscriptions = %v, want %v", applied, stored.Subscriptions)
 	}
 	tm.remove("sw1")
 }
@@ -349,17 +355,44 @@ func TestReconcile_appliesStoredConfigToRunningTarget(t *testing.T) {
 // config.
 func TestReconcile_skipsRunningTargetWithStoredConfig(t *testing.T) {
 	tm := newTargetsTestManager(t)
-	cfg := &types.TargetConfig{Name: "sw1", Address: "127.0.0.1:1", Subscriptions: []string{"ifaces"}}
+	readBuf := 65535
+	cfg := &types.TargetConfig{
+		Name:               "sw1",
+		Address:            "127.0.0.1:1",
+		Subscriptions:      []string{"ifaces"},
+		GRPCReadBufferSize: &readBuf,
+	}
 	if _, err := tm.store.Config.Set("targets", "sw1", cfg); err != nil {
 		t.Fatal(err)
 	}
-	mt := newManagedTarget("sw1", cfg.DeepCopy(), nil)
+	running := cfg.DeepCopy()
+	if running.Outputs == nil {
+		t.Fatal("DeepCopy should allocate Outputs")
+	}
+	mt := newManagedTarget("sw1", running, nil)
+	mt.appliedSubscriptions = []string{"ifaces"}
 	tm.targets["sw1"] = mt
 
 	tm.reconcile()
 
 	if tm.Lookup("sw1") != mt {
 		t.Error("reconcile replaced a target that already runs its stored config")
+	}
+	mt.RLock()
+	got := slices.Clone(mt.T.Config.Subscriptions)
+	applied := slices.Clone(mt.appliedSubscriptions)
+	outputs := mt.T.Config.Outputs
+	mt.RUnlock()
+	if !slices.Equal(got, cfg.Subscriptions) {
+		t.Errorf("running subscriptions = %v, want %v", got, cfg.Subscriptions)
+	}
+	if !slices.Equal(applied, []string{"ifaces"}) {
+		t.Errorf("applied subscriptions = %v, want [ifaces]", applied)
+	}
+	// apply copies stored Outputs onto the running config. DeepCopy allocates
+	// an empty slice, while the stored config leaves Outputs nil.
+	if outputs == nil {
+		t.Error("reconcile applied stored config to a target that already matches")
 	}
 	tm.remove("sw1")
 }

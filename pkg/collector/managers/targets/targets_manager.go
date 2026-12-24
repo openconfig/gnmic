@@ -934,8 +934,8 @@ func (tm *TargetsManager) reconcile() {
 
 // runningConfigEqual reports whether mt runs with cfg, by the same test
 // apply uses to skip an unchanged config. A target whose lock is held, such
-// as one starting from an API call, counts as equal so the event loop does
-// not wait on it; the next reconcile checks it again.
+// as one starting from an API call, counts as equal so this check does not
+// wait on it; the next reconcile checks it again.
 func runningConfigEqual(mt *ManagedTarget, cfg *types.TargetConfig) bool {
 	if !mt.TryRLock() {
 		return true
