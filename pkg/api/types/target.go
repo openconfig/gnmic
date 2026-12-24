@@ -599,10 +599,10 @@ func (tc *TargetConfig) Equal(other *TargetConfig) bool {
 		slices.Equal(tc.CipherSuites, other.CipherSuites) &&
 		tc.TCPKeepalive == other.TCPKeepalive &&
 		reflect.DeepEqual(tc.GRPCKeepalive, other.GRPCKeepalive) &&
-		tc.GRPCReadBufferSize == other.GRPCReadBufferSize &&
-		tc.GRPCWriteBufferSize == other.GRPCWriteBufferSize &&
-		tc.GRPCConnWindowSize == other.GRPCConnWindowSize &&
-		tc.GRPCWindowSize == other.GRPCWindowSize &&
-		tc.GRPCStaticConnWindowSize == other.GRPCStaticConnWindowSize &&
-		tc.GRPCStaticStreamWindowSize == other.GRPCStaticStreamWindowSize
+		ptrEq(tc.GRPCReadBufferSize, other.GRPCReadBufferSize) &&
+		ptrEq(tc.GRPCWriteBufferSize, other.GRPCWriteBufferSize) &&
+		ptrEq(tc.GRPCConnWindowSize, other.GRPCConnWindowSize) &&
+		ptrEq(tc.GRPCWindowSize, other.GRPCWindowSize) &&
+		ptrEq(tc.GRPCStaticConnWindowSize, other.GRPCStaticConnWindowSize) &&
+		ptrEq(tc.GRPCStaticStreamWindowSize, other.GRPCStaticStreamWindowSize)
 }
