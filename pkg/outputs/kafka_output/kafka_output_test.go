@@ -195,18 +195,21 @@ func TestKafkaOutput_InitUpdateClose(t *testing.T) {
 	if err := k.Update(context.Background(), cfg2); err != nil {
 		t.Fatalf("Update: %v", err)
 	}
-	// swap channel + restart workers
+	// swap channel + restart workers, including a worker-count change
 	cfg3 := map[string]any{
 		"address":            "127.0.0.1:2",
 		"format":             "json",
 		"buffer-size":        16,
 		"recovery-wait-time": "1ms",
-		"num-workers":        1,
+		"num-workers":        3,
 		"flush-frequency":    "100ms",
 		"timeout":            "500ms",
 	}
 	if err := k.Update(context.Background(), cfg3); err != nil {
 		t.Fatalf("Update swap: %v", err)
+	}
+	if got := k.cfg.Load().NumWorkers; got != 3 {
+		t.Fatalf("NumWorkers after scale-up = %d, want 3", got)
 	}
 	done := make(chan struct{})
 	go func() {
@@ -217,6 +220,34 @@ func TestKafkaOutput_InitUpdateClose(t *testing.T) {
 	case <-done:
 	case <-time.After(15 * time.Second):
 		t.Fatal("Close timed out")
+	}
+}
+
+func TestKafkaOutput_CloseDuringRetryWait(t *testing.T) {
+	k := &kafkaOutput{}
+	cfg := map[string]any{
+		"address":            "127.0.0.1:1",
+		"format":             "event",
+		"buffer-size":        8,
+		"recovery-wait-time": "5s",
+		"num-workers":        1,
+		"flush-frequency":    "100ms",
+		"timeout":            "500ms",
+	}
+	if err := k.Init(context.Background(), "k-retry", cfg, outputs.WithConfigStore(memStore())); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	time.Sleep(20 * time.Millisecond)
+
+	done := make(chan struct{})
+	go func() {
+		_ = k.Close()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Close blocked in Kafka retry wait")
 	}
 }
 

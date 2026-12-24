@@ -398,8 +398,8 @@ func (n *jetstreamOutput) Update(ctx context.Context, cfg map[string]any) error 
 		n.msgChan.Store(&newChan)
 
 		// restart workers
-		n.wg.Add(currCfg.NumWorkers)
-		for i := 0; i < currCfg.NumWorkers; i++ {
+		n.wg.Add(newCfg.NumWorkers)
+		for i := 0; i < newCfg.NumWorkers; i++ {
 			go n.worker(runCtx, i, n.wg)
 		}
 		// cancel old workers
@@ -546,7 +546,9 @@ CRCONN:
 	natsConn, err = n.createNATSConn(ctx, cfg, i)
 	if err != nil {
 		n.logger.Error("failed to create connection", "worker", workerLogPrefix, "err", err)
-		time.Sleep(cfg.ConnectTimeWait)
+		if !sleepContext(ctx, cfg.ConnectTimeWait) {
+			return
+		}
 		goto CRCONN
 	}
 	js, err := natsConn.JetStream()
@@ -558,7 +560,9 @@ CRCONN:
 			jetStreamNumberOfFailSendMsgs.WithLabelValues(name, "jetstream_context_error").Inc()
 		}
 		natsConn.Close()
-		time.Sleep(cfg.ConnectTimeWait)
+		if !sleepContext(ctx, cfg.ConnectTimeWait) {
+			return
+		}
 		goto CRCONN
 	}
 	n.logger.Info("initialized nats jetstream producer", "worker", workerLogPrefix, "config", cfg)
@@ -573,7 +577,9 @@ CRCONN:
 				jetStreamNumberOfFailSendMsgs.WithLabelValues(name, "create_stream_error").Inc()
 			}
 			natsConn.Close()
-			time.Sleep(cfg.ConnectTimeWait)
+			if !sleepContext(ctx, cfg.ConnectTimeWait) {
+				return
+			}
 			goto CRCONN
 		}
 	}
@@ -656,7 +662,9 @@ CRCONN:
 							jetStreamNumberOfFailSendMsgs.WithLabelValues(name, "publish_error").Inc()
 						}
 						natsConn.Close()
-						time.Sleep(cfg.ConnectTimeWait)
+						if !sleepContext(ctx, cfg.ConnectTimeWait) {
+							return
+						}
 						goto CRCONN
 					}
 					if cfg.EnableMetrics {
@@ -1001,6 +1009,17 @@ func channelNeedsSwap(old, nw *config) bool {
 		return true
 	}
 	return old.BufferSize != nw.BufferSize
+}
+
+func sleepContext(ctx context.Context, d time.Duration) bool {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
+	}
 }
 
 func needsWorkerRestart(old, nw *config) bool {

@@ -5,12 +5,18 @@
 package jetstream_output
 
 import (
+	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"sync/atomic"
 
+	"github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go"
+	"github.com/openconfig/gnmic/pkg/outputs"
+	"github.com/zestor-dev/zestor/store"
+	"github.com/zestor-dev/zestor/store/gomap"
 )
 
 func TestJetstreamOutput_Validate(t *testing.T) {
@@ -300,5 +306,121 @@ func Test_setDefaults(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func startTestJetStreamServer(t *testing.T) *server.Server {
+	t.Helper()
+	ns, err := server.NewServer(&server.Options{
+		Host:      "127.0.0.1",
+		Port:      -1,
+		NoSigs:    true,
+		JetStream: true,
+		StoreDir:  t.TempDir(),
+	})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	go ns.Start()
+	if !ns.ReadyForConnections(5 * time.Second) {
+		ns.Shutdown()
+		t.Fatal("embedded JetStream server did not become ready")
+	}
+	t.Cleanup(func() {
+		ns.Shutdown()
+		ns.WaitForShutdown()
+	})
+	return ns
+}
+
+func waitForNATSClients(t *testing.T, ns *server.Server, want int, timeout time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if ns.NumClients() == want {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("server %s client count = %d, want %d", ns.ClientURL(), ns.NumClients(), want)
+}
+
+func TestJetstreamOutput_UpdateNumWorkers(t *testing.T) {
+	ns := startTestJetStreamServer(t)
+	n := &jetstreamOutput{}
+	cfg1 := map[string]any{
+		"address":           ns.ClientURL(),
+		"stream":            "gnmic",
+		"subject":           "telemetry",
+		"format":            "event",
+		"buffer-size":       4,
+		"connect-time-wait": "50ms",
+		"num-workers":       1,
+		"create-stream":     map[string]any{},
+	}
+	st := gomap.NewMemStore(store.StoreOptions[any]{})
+	if err := n.Init(context.Background(), "js-workers", cfg1, outputs.WithConfigStore(st)); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	t.Cleanup(func() { _ = n.Close() })
+	waitForNATSClients(t, ns, 1, 3*time.Second)
+
+	cfg2 := map[string]any{
+		"address":           ns.ClientURL(),
+		"stream":            "gnmic",
+		"subject":           "telemetry",
+		"format":            "event",
+		"buffer-size":       4,
+		"connect-time-wait": "50ms",
+		"num-workers":       3,
+		"create-stream":     map[string]any{},
+	}
+	if err := n.Update(context.Background(), cfg2); err != nil {
+		t.Fatalf("Update scale up: %v", err)
+	}
+	waitForNATSClients(t, ns, 3, 3*time.Second)
+
+	cfg3 := map[string]any{
+		"address":           ns.ClientURL(),
+		"stream":            "gnmic",
+		"subject":           "telemetry",
+		"format":            "event",
+		"buffer-size":       4,
+		"connect-time-wait": "50ms",
+		"num-workers":       2,
+		"create-stream":     map[string]any{},
+	}
+	if err := n.Update(context.Background(), cfg3); err != nil {
+		t.Fatalf("Update scale down: %v", err)
+	}
+	waitForNATSClients(t, ns, 2, 3*time.Second)
+}
+
+func TestJetstreamOutput_CloseDuringRetryWait(t *testing.T) {
+	n := &jetstreamOutput{}
+	cfg := map[string]any{
+		"address":           "127.0.0.1:1",
+		"stream":            "gnmic",
+		"subject":           "telemetry",
+		"format":            "event",
+		"buffer-size":       4,
+		"connect-time-wait": "5s",
+		"num-workers":       1,
+	}
+	st := gomap.NewMemStore(store.StoreOptions[any]{})
+	if err := n.Init(context.Background(), "js-retry", cfg, outputs.WithConfigStore(st)); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	time.Sleep(20 * time.Millisecond)
+
+	done := make(chan struct{})
+	go func() {
+		_ = n.Close()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Close blocked in JetStream retry wait")
 	}
 }
