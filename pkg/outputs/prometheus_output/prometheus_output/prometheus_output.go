@@ -78,6 +78,8 @@ type prometheusOutput struct {
 	entries map[uint64]*promcom.PromMetric
 
 	consulClient *api.Client
+	regWG        sync.WaitGroup
+	instanceName string
 
 	gnmiCache   cache.Cache
 	targetsMeta *ttlcache.Cache[string, outputs.Meta]
@@ -197,7 +199,11 @@ func (p *prometheusOutput) Init(ctx context.Context, name string, cfg map[string
 	if err != nil {
 		return err
 	}
-	p.setName(options.Name, newCfg)
+	p.instanceName = options.Name
+	if p.instanceName == "" {
+		p.instanceName = name
+	}
+	p.setName(p.instanceName, newCfg)
 	p.setClusterName(options.ClusterName, newCfg)
 
 	p.cfg.Store(newCfg)
@@ -288,7 +294,7 @@ func (p *prometheusOutput) Init(ctx context.Context, name string, cfg map[string
 			p.logger.Error("prometheus server error", "err", err)
 		}
 	}()
-	go p.registerService(runCtx)
+	p.startServiceRegistration(runCtx)
 	p.logger.Info("initialized prometheus output", slog.Any("config", p.String()))
 	return nil
 }
@@ -335,8 +341,9 @@ func (p *prometheusOutput) Update(ctx context.Context, cfg map[string]any) error
 					tmp.ServiceRegistration.Name = fmt.Sprintf("prometheus-%s", tmp.Name)
 				}
 			}
-			tmp.ServiceRegistration.id = fmt.Sprintf("%s-%s", tmp.ServiceRegistration.Name, tmp.Name)
-			tmp.ServiceRegistration.Tags = append(tmp.ServiceRegistration.Tags, fmt.Sprintf("gnmic-instance=%s", tmp.ServiceRegistration.Name))
+			tmp.ServiceRegistration.Tags = append([]string(nil), tmp.ServiceRegistration.Tags...)
+			p.setName(p.instanceName, &tmp)
+			p.setClusterName(tmp.clusterName, &tmp)
 		}
 	}
 	if err := p.setDefaultsFor(&tmp); err != nil { // factor setDefaults to accept *config
@@ -414,9 +421,47 @@ func (p *prometheusOutput) Update(ctx context.Context, cfg map[string]any) error
 
 	swapChannels := channelNeedsSwap(currCfg, &tmp)
 
+	var newListener net.Listener
+	var newServer *http.Server
+	if rebuildHTTPServer {
+		listenChanged := currCfg == nil || currCfg.Listen != tmp.Listen || !currCfg.TLS.Equal(tmp.TLS)
+		if !listenChanged {
+			p.Lock()
+			oldServer := p.server
+			p.Unlock()
+			if oldServer != nil {
+				_ = oldServer.Close()
+			}
+		}
+		var err error
+		newListener, err = p.createListenerFor(&tmp)
+		if err != nil {
+			if !listenChanged && currCfg != nil {
+				if restoreErr := p.serveHTTP(currCfg); restoreErr != nil {
+					p.logger.Error("failed to restore prometheus HTTP server", "err", restoreErr)
+				}
+			}
+			if newListener != nil {
+				_ = newListener.Close()
+			}
+			return err
+		}
+		if listenChanged {
+			p.Lock()
+			oldServer := p.server
+			p.Unlock()
+			if oldServer != nil {
+				_ = oldServer.Close()
+			}
+		}
+		newServer = &http.Server{
+			Addr:    tmp.Listen,
+			Handler: newMux,
+		}
+	}
+
 	// swap under lock
 	p.Lock()
-	oldServer := p.server
 	oldRunCfn := p.runCfn
 	oldCache := p.gnmiCache
 
@@ -444,26 +489,12 @@ func (p *prometheusOutput) Update(ctx context.Context, cfg map[string]any) error
 	// create a new worker ctx
 	runCtx, runCfn := context.WithCancel(ctx)
 	p.runCtx, p.runCfn = runCtx, runCfn
+	if newServer != nil {
+		p.server = newServer
+	}
 	p.Unlock()
 
-	// Start/Restart components that changed
-
-	// HTTP server: close old first to release the port, then bind + start new.
-	if rebuildHTTPServer {
-		if oldServer != nil {
-			_ = oldServer.Close()
-		}
-		newListener, err := p.createListenerFor(&tmp)
-		if err != nil {
-			return err
-		}
-		newServer := &http.Server{
-			Addr:    tmp.Listen,
-			Handler: newMux,
-		}
-		p.Lock()
-		p.server = newServer
-		p.Unlock()
+	if newServer != nil && newListener != nil {
 		p.wg.Add(1)
 		go func() {
 			defer p.wg.Done()
@@ -491,6 +522,7 @@ func (p *prometheusOutput) Update(ctx context.Context, cfg map[string]any) error
 	if oldRunCfn != nil {
 		oldRunCfn()
 	}
+	p.regWG.Wait()
 
 	if tmp.CacheConfig == nil {
 		p.wg.Add(1)
@@ -500,10 +532,47 @@ func (p *prometheusOutput) Update(ctx context.Context, cfg map[string]any) error
 		}(runCtx)
 	}
 
-	// restart service registration
-	go p.registerService(runCtx)
+	p.startServiceRegistration(runCtx)
 
 	p.logger.Info("updated prometheus output", slog.Any("config", p.String()))
+	return nil
+}
+
+func (p *prometheusOutput) startServiceRegistration(ctx context.Context) {
+	p.regWG.Add(1)
+	go func() {
+		defer p.regWG.Done()
+		p.registerService(ctx)
+	}()
+}
+
+func (p *prometheusOutput) serveHTTP(c *config) error {
+	reg := prometheus.NewRegistry()
+	if err := reg.Register(p); err != nil {
+		return err
+	}
+	promHandler := promhttp.HandlerFor(reg, promhttp.HandlerOpts{ErrorHandling: promhttp.ContinueOnError})
+	mux := http.NewServeMux()
+	mux.Handle(c.Path, promHandler)
+	listener, err := p.createListenerFor(c)
+	if err != nil {
+		return err
+	}
+	server := &http.Server{
+		Addr:    c.Listen,
+		Handler: mux,
+	}
+	p.Lock()
+	p.server = server
+	p.Unlock()
+	p.wg.Add(1)
+	go func() {
+		defer p.wg.Done()
+		defer listener.Close()
+		if err := server.Serve(listener); err != nil && err != http.ErrServerClosed {
+			p.logger.Error("prometheus server error", "err", err)
+		}
+	}()
 	return nil
 }
 
@@ -582,20 +651,36 @@ func (p *prometheusOutput) Write(ctx context.Context, rsp proto.Message, meta ou
 
 func (p *prometheusOutput) WriteEvent(ctx context.Context, ev *formatters.EventMsg) {
 	dc := p.dynCfg.Load()
-	if dc == nil {
+	cfg := p.cfg.Load()
+	if dc == nil || cfg == nil {
 		return
 	}
-	select {
-	case <-ctx.Done():
-		return
-	default:
-		var evs = []*formatters.EventMsg{ev}
-		for _, proc := range dc.evps {
-			evs = proc.Apply(evs...)
+	var evs = []*formatters.EventMsg{ev}
+	for _, proc := range dc.evps {
+		evs = proc.Apply(evs...)
+	}
+	eventChan := *p.eventChan.Load()
+	for _, pev := range evs {
+		select {
+		case <-ctx.Done():
+			return
+		case eventChan <- pev:
+			continue
+		default:
 		}
-		eventChan := *p.eventChan.Load()
-		for _, pev := range evs {
-			eventChan <- pev
+		wctx, cancel := context.WithTimeout(ctx, cfg.Timeout)
+		select {
+		case <-ctx.Done():
+			cancel()
+			return
+		case eventChan <- pev:
+			cancel()
+		case <-wctx.Done():
+			cancel()
+			if cfg.Debug {
+				p.logger.Warn("write event expired", "timeout", cfg.Timeout)
+			}
+			return
 		}
 	}
 }
@@ -623,6 +708,7 @@ func (p *prometheusOutput) Close() error {
 	if runCfn != nil {
 		runCfn()
 	}
+	p.regWG.Wait()
 	if gnmiCache != nil {
 		gnmiCache.Stop()
 	}

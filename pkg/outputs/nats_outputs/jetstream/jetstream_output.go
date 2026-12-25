@@ -318,11 +318,14 @@ func (n *jetstreamOutput) Update(ctx context.Context, cfg map[string]any) error 
 	if err != nil {
 		return err
 	}
+	currCfg := n.cfg.Load()
+	if newCfg.Name == "" && currCfg != nil {
+		newCfg.Name = currCfg.Name
+	}
 	err = n.setDefaultsFor(newCfg)
 	if err != nil {
 		return err
 	}
-	currCfg := n.cfg.Load()
 
 	swapChannel := channelNeedsSwap(currCfg, newCfg)
 	restartWorkers := needsWorkerRestart(currCfg, newCfg)
@@ -653,7 +656,9 @@ CRCONN:
 					if cfg.EnableMetrics {
 						start = time.Now()
 					}
-					_, err = js.Publish(subject, b, nats.Context(ctx))
+					pubCtx, cancel := context.WithTimeout(ctx, cfg.WriteTimeout)
+					_, err = js.Publish(subject, b, nats.Context(pubCtx))
+					cancel()
 					if err != nil {
 						if cfg.Debug {
 							n.logger.Warn("failed to write to subject", "worker", workerLogPrefix, "subject", subject, "err", err)

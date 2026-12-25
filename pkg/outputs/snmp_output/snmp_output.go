@@ -260,6 +260,7 @@ func (s *snmpOutput) Update(_ context.Context, cfg map[string]any) error {
 		s.cancelFn()
 		s.wg.Wait()
 	}
+	s.closeClient()
 
 	// create new context and start new loop
 	var ctx context.Context
@@ -382,9 +383,17 @@ func (s *snmpOutput) Write(ctx context.Context, m proto.Message, meta outputs.Me
 func (s *snmpOutput) WriteEvent(ctx context.Context, ev *formatters.EventMsg) {}
 
 func (s *snmpOutput) Close() error {
-	s.cancelFn()
-	s.wg.Wait()
-	snmpClient := s.snmpClient.Load()
+	if s.cancelFn != nil {
+		s.cancelFn()
+	}
+	if s.wg != nil {
+		s.wg.Wait()
+	}
+	return s.closeClient()
+}
+
+func (s *snmpOutput) closeClient() error {
+	snmpClient := s.snmpClient.Swap(nil)
 	if snmpClient != nil {
 		return (*snmpClient).Close()
 	}
@@ -405,7 +414,10 @@ func (s *snmpOutput) String() string {
 
 func (s *snmpOutput) start(ctx context.Context) {
 	defer s.wg.Done()
-	s.createSNMPHandler()
+	s.createSNMPHandler(ctx)
+	if ctx.Err() != nil {
+		return
+	}
 	var init = true
 	for {
 		select {
@@ -420,7 +432,9 @@ func (s *snmpOutput) start(ctx context.Context) {
 				continue
 			}
 			if init {
-				<-time.After(cfg.StartDelay)
+				if !outputs.SleepContext(ctx, cfg.StartDelay) {
+					return
+				}
 				init = false
 			}
 			for idx := range cfg.Traps {
@@ -445,7 +459,7 @@ func (s *snmpOutput) setDefaultsFor(cfg *Config) {
 	}
 }
 
-func (s *snmpOutput) createSNMPHandler() {
+func (s *snmpOutput) createSNMPHandler(ctx context.Context) {
 	cfg := s.cfg.Load()
 	if cfg == nil {
 		return
@@ -455,15 +469,21 @@ func (s *snmpOutput) createSNMPHandler() {
 	snmpClient.SetCommunity(cfg.Community)
 	snmpClient.SetPort(cfg.Port)
 	snmpClient.SetVersion(g.Version2c)
-CONN:
-	err := snmpClient.Connect()
-	if err != nil {
+	for {
+		if ctx.Err() != nil {
+			return
+		}
+		err := snmpClient.Connect()
+		if err == nil {
+			s.logger.Info("SNMP connected")
+			s.snmpClient.Store(&snmpClient)
+			return
+		}
 		s.logger.Error("failed to connect", "err", err)
-		time.Sleep(time.Second)
-		goto CONN
+		if !outputs.SleepContext(ctx, time.Second) {
+			return
+		}
 	}
-	s.logger.Info("SNMP connected")
-	s.snmpClient.Store(&snmpClient)
 }
 
 func pduType(typ string) g.Asn1BER {
@@ -557,7 +577,7 @@ func (s *snmpOutput) handleEvent(cfg *Config, ev *formatters.EventMsg, idx int) 
 	pdus = append(pdus, g.SnmpPDU{
 		Name:  sysUpTimeInstanceOID,
 		Type:  g.TimeTicks,
-		Value: uint32(time.Since(s.startTime).Seconds()),
+		Value: uint32(time.Since(s.startTime).Milliseconds() / 10),
 	})
 
 	pdu, err := s.buildTriggerPDU(trap.Trigger, target, ev)

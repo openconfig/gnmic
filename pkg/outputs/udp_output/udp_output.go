@@ -32,8 +32,9 @@ import (
 )
 
 const (
-	defaultRetryTimer = 2 * time.Second
-	outputType        = "udp"
+	defaultRetryTimer   = 2 * time.Second
+	defaultWriteTimeout = time.Second
+	outputType          = "udp"
 )
 
 func init() {
@@ -386,12 +387,27 @@ func (u *udpSock) Write(ctx context.Context, m proto.Message, meta outputs.Meta)
 			return
 		}
 		for _, b := range bb {
-			select {
-			case <-ctx.Done():
-				return
-			case (*buffer) <- b:
-			}
+			u.enqueue(ctx, *buffer, b)
 		}
+	}
+}
+
+func (u *udpSock) enqueue(ctx context.Context, buffer chan<- []byte, payload []byte) {
+	select {
+	case <-ctx.Done():
+		return
+	case buffer <- payload:
+		return
+	default:
+	}
+	timer := time.NewTimer(defaultWriteTimeout)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return
+	case buffer <- payload:
+	case <-timer.C:
+		u.logger.Warn("dropping UDP message because output buffer is full")
 	}
 }
 
@@ -460,9 +476,9 @@ DIAL:
 
 	u.logger.Info("connected", "address", cfg.Address)
 
-	// Snapshot buffer and limiter at connection time
+	// Snapshot the buffer at connection time. Reload the limiter for every
+	// datagram so a rate-only Update takes effect without a worker restart.
 	buffer := *u.buffer.Load()
-	limiter := dc.limiter
 
 	for {
 		select {
@@ -475,11 +491,11 @@ DIAL:
 				return
 			}
 
-			if limiter != nil {
+			if dc := u.dynCfg.Load(); dc != nil && dc.limiter != nil {
 				select {
 				case <-ctx.Done():
 					return
-				case <-limiter.C:
+				case <-dc.limiter.C:
 				}
 			}
 

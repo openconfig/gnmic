@@ -794,7 +794,19 @@ func (o *clickhouseOutput) worker(ctx context.Context, id int) {
 		if len(batch) == 0 {
 			return
 		}
-		o.flushBatch(ctx, batch)
+		flushCtx := ctx
+		var cancel context.CancelFunc
+		if ctx.Err() != nil {
+			timeout := defaultTimeout
+			if c := o.cfg.Load(); c != nil && c.Timeout > 0 {
+				timeout = c.Timeout
+			}
+			flushCtx, cancel = context.WithTimeout(context.Background(), timeout)
+		}
+		o.flushBatch(flushCtx, batch)
+		if cancel != nil {
+			cancel()
+		}
 		batch = batch[:0]
 	}
 
@@ -888,7 +900,12 @@ func (o *clickhouseOutput) flushBatch(ctx context.Context, batch []telemetryRow)
 			}
 			o.logger.Error("clickhouse batch insert failed", "err", err)
 			o.logger.Warn("reconnecting to clickhouse after insert failure", "wait", cfg.RecoveryWaitTime)
-			time.Sleep(cfg.RecoveryWaitTime)
+			if err := wait(ctx, cfg.RecoveryWaitTime); err != nil {
+				if cfg.EnableMetrics {
+					chFailedRows.WithLabelValues(cfg.Name, cfg.Table, "shutdown").Add(float64(len(chunk)))
+				}
+				return
+			}
 			newConn, cerr := o.openConn(cfg)
 			if cerr != nil {
 				o.logger.Error("clickhouse reconnect failed", "err", cerr)

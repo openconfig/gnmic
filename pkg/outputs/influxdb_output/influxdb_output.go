@@ -47,6 +47,7 @@ const (
 	defaultFlushTimer      = 10 * time.Second
 	minHealthCheckPeriod   = 30 * time.Second
 	defaultCacheFlushTimer = 5 * time.Second
+	defaultWriteTimeout    = time.Second
 
 	numWorkers     = 1
 	outputType     = "influxdb"
@@ -86,6 +87,7 @@ type influxDBOutput struct {
 
 	dbVersion atomic.Value // stores string
 
+	cacheMu     sync.Mutex
 	gnmiCache   cache.Cache
 	cacheTicker *time.Ticker
 	done        chan struct{}
@@ -495,11 +497,10 @@ func (i *influxDBOutput) Update(ctx context.Context, cfg map[string]any) error {
 		sameCacheConfig := cacheCfgEqual(currCfg.CacheConfig, newCfg.CacheConfig)
 		if sameCacheConfig {
 			if currCfg.CacheFlushTimer != newCfg.CacheFlushTimer {
-				// change flush timer
-				if i.cacheTicker != nil {
-					i.cacheTicker.Stop()
+				i.stopCache()
+				if err := i.initCache(ctx, newCfg.Name); err != nil {
+					return err
 				}
-				i.cacheTicker = time.NewTicker(newCfg.CacheFlushTimer)
 			}
 		} else {
 			// cache config changed, stop old cache and init new cache
@@ -592,8 +593,8 @@ func (i *influxDBOutput) Write(ctx context.Context, rsp proto.Message, meta outp
 		if subName, ok := meta["subscription-name"]; ok {
 			measName = subName
 		}
-		if i.gnmiCache != nil {
-			i.gnmiCache.Write(ctx, measName, rsp)
+		if c := i.cache(); c != nil {
+			c.Write(ctx, measName, rsp)
 			return
 		}
 		events, err := formatters.ResponseToEventMsgs(measName, rsp, meta, dc.evps...)
@@ -601,12 +602,8 @@ func (i *influxDBOutput) Write(ctx context.Context, rsp proto.Message, meta outp
 			i.logger.Warn("failed to convert message to event", "err", err)
 		}
 		for _, ev := range events {
-			select {
-			case <-ctx.Done():
+			if !i.enqueueEvent(ctx, resetChan, ev) {
 				return
-			case <-*resetChan:
-				return
-			case i.eventChan <- ev:
 			}
 		}
 	}
@@ -631,8 +628,41 @@ func (i *influxDBOutput) WriteEvent(ctx context.Context, ev *formatters.EventMsg
 			evs = proc.Apply(evs...)
 		}
 		for _, pev := range evs {
-			i.eventChan <- pev
+			if !i.enqueueEvent(ctx, resetChan, pev) {
+				return
+			}
 		}
+	}
+}
+
+func (i *influxDBOutput) enqueueEvent(ctx context.Context, resetChan *chan struct{}, ev *formatters.EventMsg) bool {
+	if resetChan == nil {
+		return false
+	}
+	select {
+	case <-ctx.Done():
+		return false
+	case <-*resetChan:
+		return false
+	case i.eventChan <- ev:
+		return true
+	default:
+	}
+	timer := time.NewTimer(defaultWriteTimeout)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-*resetChan:
+		return false
+	case i.eventChan <- ev:
+		return true
+	case <-timer.C:
+		i.logger.Warn("dropping influx event because output is not consuming")
+		if cfg := i.cfg.Load(); cfg != nil && cfg.EnableMetrics {
+			influxWriteDropped.WithLabelValues(cfg.Name).Inc()
+		}
+		return true
 	}
 }
 
@@ -662,13 +692,28 @@ func (i *influxDBOutput) Close() error {
 		}
 
 		// Wait for the workers to release the client before closing it.
+		workersStopped := true
 		if i.wg != nil {
-			i.wg.Wait()
+			done := make(chan struct{})
+			go func() {
+				i.wg.Wait()
+				close(done)
+			}()
+			timer := time.NewTimer(defaultWriteTimeout)
+			select {
+			case <-done:
+				timer.Stop()
+			case <-timer.C:
+				workersStopped = false
+				i.logger.Warn("timed out waiting for influx workers to stop")
+			}
 		}
 
-		clientPtr := i.client.Load()
-		if clientPtr != nil && *clientPtr != nil {
-			(*clientPtr).Close()
+		if workersStopped {
+			clientPtr := i.client.Load()
+			if clientPtr != nil && *clientPtr != nil {
+				(*clientPtr).Close()
+			}
 		}
 		i.logger.Info("closed")
 	})

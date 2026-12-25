@@ -26,30 +26,61 @@ func (i *influxDBOutput) initCache(ctx context.Context, name string) error {
 	if cfg == nil {
 		return fmt.Errorf("config is nil")
 	}
-	i.gnmiCache, err = cache.New(cfg.CacheConfig, cache.WithLogger(i.logger))
+	c, err := cache.New(cfg.CacheConfig, cache.WithLogger(i.logger))
 	if err != nil {
 		return err
 	}
+	i.cacheMu.Lock()
+	i.gnmiCache = c
 	i.cacheTicker = time.NewTicker(cfg.CacheFlushTimer)
 	i.done = make(chan struct{})
+	i.cacheMu.Unlock()
 	go i.runCache(ctx, name)
 	return nil
 }
 
 func (i *influxDBOutput) stopCache() {
-	i.cacheTicker.Stop()
-	close(i.done)
-	i.gnmiCache.Stop()
+	i.cacheMu.Lock()
+	ticker := i.cacheTicker
+	done := i.done
+	c := i.gnmiCache
+	i.cacheTicker = nil
+	i.done = nil
+	i.gnmiCache = nil
+	i.cacheMu.Unlock()
+
+	if ticker != nil {
+		ticker.Stop()
+	}
+	if done != nil {
+		close(done)
+	}
+	if c != nil {
+		c.Stop()
+	}
+}
+
+func (i *influxDBOutput) cache() cache.Cache {
+	i.cacheMu.Lock()
+	defer i.cacheMu.Unlock()
+	return i.gnmiCache
 }
 
 func (i *influxDBOutput) runCache(ctx context.Context, name string) {
+	i.cacheMu.Lock()
+	done := i.done
+	ticker := i.cacheTicker
+	i.cacheMu.Unlock()
+	if done == nil || ticker == nil {
+		return
+	}
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-i.done:
+		case <-done:
 			return
-		case <-i.cacheTicker.C:
+		case <-ticker.C:
 			cfg := i.cfg.Load()
 			if cfg == nil {
 				continue
@@ -61,7 +92,11 @@ func (i *influxDBOutput) runCache(ctx context.Context, name string) {
 }
 
 func (i *influxDBOutput) readCache(ctx context.Context) {
-	notifications, err := i.gnmiCache.ReadAll()
+	c := i.cache()
+	if c == nil {
+		return
+	}
+	notifications, err := c.ReadAll()
 	if err != nil {
 		i.logger.Error("failed to read from cache", "err", err)
 		return

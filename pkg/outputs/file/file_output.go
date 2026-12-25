@@ -235,7 +235,7 @@ func (f *File) Init(ctx context.Context, name string, cfg map[string]any, opts .
 	f.dynCfg.Store(dc)
 
 	// initialize file
-	newFile, err := f.openFile(newCfg)
+	newFile, err := f.openFile(ctx, newCfg, true)
 	if err != nil {
 		return err
 	}
@@ -257,29 +257,33 @@ func (f *File) Validate(cfg map[string]any) error {
 	return nil
 }
 
-func (f *File) openFile(cfg *config) (file, error) {
-	var fileHandle file
-	var err error
-
+func (f *File) openFile(ctx context.Context, cfg *config, retry bool) (file, error) {
 	switch cfg.FileType {
 	case fileType_STDOUT:
 		return os.Stdout, nil
 	case fileType_STDERR:
 		return os.Stderr, nil
-	default:
-	CRFILE:
+	}
+
+	for {
 		if cfg.Rotation != nil {
-			fileHandle = newRotatingFile(cfg)
-		} else {
-			fileHandle, err = os.OpenFile(cfg.FileName, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0666)
-			if err != nil {
-				f.logger.Error("failed to create file", "err", err)
-				time.Sleep(10 * time.Second)
-				goto CRFILE
+			return newRotatingFile(cfg), nil
+		}
+		fileHandle, err := os.OpenFile(cfg.FileName, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0666)
+		if err == nil {
+			return fileHandle, nil
+		}
+		f.logger.Error("failed to create file", "err", err)
+		if !retry {
+			return nil, err
+		}
+		if !outputs.SleepContext(ctx, 10*time.Second) {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
 			}
+			return nil, err
 		}
 	}
-	return fileHandle, nil
 }
 
 func (f *File) Update(ctx context.Context, cfgMap map[string]any) error {
@@ -356,7 +360,7 @@ func (f *File) Update(ctx context.Context, cfgMap map[string]any) error {
 
 	if needsFileReopen {
 		// open new file
-		newFile, err := f.openFile(newCfg)
+		newFile, err := f.openFile(ctx, newCfg, false)
 		if err != nil {
 			return err
 		}
@@ -597,5 +601,6 @@ func rotationChanged(old, new *rotationConfig) bool {
 	// compare rotation config fields
 	return old.MaxSize != new.MaxSize ||
 		old.MaxAge != new.MaxAge ||
-		old.MaxBackups != new.MaxBackups
+		old.MaxBackups != new.MaxBackups ||
+		old.Compress != new.Compress
 }

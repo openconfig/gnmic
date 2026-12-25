@@ -91,7 +91,6 @@ func (g *gNMIOutput) Init(ctx context.Context, name string, cfg map[string]inter
 	g.logger = outputs.BindLogger(options.Logger, outputType, name)
 	g.srv = g.newServer()
 	g.reg = options.Registry
-	g.registerMetrics()
 	err = g.setDefaults()
 	if err != nil {
 		return err
@@ -106,6 +105,7 @@ func (g *gNMIOutput) Init(ctx context.Context, name string, cfg map[string]inter
 	if err != nil {
 		return err
 	}
+	g.registerMetrics()
 	g.logger.Info("started gnmi output", "config", g)
 	return nil
 }
@@ -152,8 +152,9 @@ func (g *gNMIOutput) Write(ctx context.Context, rsp proto.Message, meta outputs.
 func (g *gNMIOutput) WriteEvent(context.Context, *formatters.EventMsg) {}
 
 func (g *gNMIOutput) Close() error {
-	//g.teardown()
-	g.grpcSrv.Stop()
+	if g.grpcSrv != nil {
+		g.grpcSrv.Stop()
+	}
 	return nil
 }
 

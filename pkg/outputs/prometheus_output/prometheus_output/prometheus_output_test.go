@@ -24,7 +24,7 @@ import (
 
 // initTestOutput creates a prometheusOutput with the given buffer size
 // listening on an ephemeral port. Caller must defer Close().
-func initTestOutput(t *testing.T, bufferSize int) *prometheusOutput {
+func initTestOutput(t testing.TB, bufferSize int) *prometheusOutput {
 	t.Helper()
 	cfg := map[string]any{
 		"listen":      ":0",

@@ -210,9 +210,6 @@ func validate(cfg *config) error {
 	if err != nil {
 		return fmt.Errorf("wrong address format: %v", err)
 	}
-	if cfg.TargetTemplate == "" {
-		return errors.New("target-template is required")
-	}
 	return nil
 }
 
@@ -464,6 +461,21 @@ func writeTCPPayload(w io.Writer, payload []byte) error {
 	return nil
 }
 
+func writeTCPConn(ctx context.Context, conn net.Conn, payload []byte, timeout time.Duration) error {
+	if timeout <= 0 {
+		timeout = defaultRetryTimer
+	}
+	deadline := time.Now().Add(timeout)
+	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
+		deadline = d
+	}
+	_ = conn.SetWriteDeadline(deadline)
+	if ctx.Err() != nil {
+		_ = conn.SetWriteDeadline(time.Now())
+	}
+	return writeTCPPayload(conn, payload)
+}
+
 func (t *tcpOutput) recordTCPError(cfg *config, reason string) {
 	if cfg.EnableMetrics {
 		tcpOutputErrors.WithLabelValues(t.name, reason).Inc()
@@ -591,7 +603,7 @@ func (t *tcpOutput) startWithDialer(
 			}
 		}
 
-		if err := writeTCPPayload(conn, pending); err != nil {
+		if err := writeTCPConn(ctx, conn, pending, cfg.RetryInterval); err != nil {
 			t.logger.Error(
 				"failed sending tcp bytes",
 				"worker",
@@ -635,5 +647,5 @@ func needsWorkerRestart(old, nw *config) bool {
 	if old == nil || nw == nil {
 		return true
 	}
-	return old.NumWorkers != nw.NumWorkers
+	return old.NumWorkers != nw.NumWorkers || old.Address != nw.Address
 }

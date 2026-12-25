@@ -280,8 +280,11 @@ func (n *NatsOutput) Update(ctx context.Context, cfg map[string]any) error {
 	if err != nil {
 		return err
 	}
-	n.setDefaultsFor(newCfg)
 	currCfg := n.cfg.Load()
+	if newCfg.Name == "" && currCfg != nil {
+		newCfg.Name = currCfg.Name
+	}
+	n.setDefaultsFor(newCfg)
 
 	swapChannel := channelNeedsSwap(currCfg, newCfg)
 	restartWorkers := needsWorkerRestart(currCfg, newCfg)
@@ -578,10 +581,8 @@ CRCONN:
 	natsConn, err = n.createNATSConn(ctx, cfg, i)
 	if err != nil {
 		n.logger.Error("failed to create connection", "worker", workerLogPrefix, "err", err)
-		select {
-		case <-ctx.Done():
+		if !sleepContext(ctx, cfg.ConnectTimeWait) {
 			return
-		case <-time.After(cfg.ConnectTimeWait):
 		}
 		goto CRCONN
 	}
