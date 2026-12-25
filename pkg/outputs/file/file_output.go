@@ -54,6 +54,7 @@ func (f *File) init() {
 	f.cfg = new(atomic.Pointer[config])
 	f.dynCfg = new(atomic.Pointer[dynConfig])
 	f.file = new(atomic.Pointer[file])
+	f.sem = new(atomic.Pointer[semaphore.Weighted])
 	f.logger = logging.DiscardLogger()
 }
 
@@ -64,9 +65,9 @@ type File struct {
 	cfg    *atomic.Pointer[config]
 	dynCfg *atomic.Pointer[dynConfig]
 	file   *atomic.Pointer[file]
+	sem    *atomic.Pointer[semaphore.Weighted]
 
 	logger *slog.Logger
-	sem    *semaphore.Weighted
 
 	reg        *prometheus.Registry
 	store      store.Store[any]
@@ -192,7 +193,7 @@ func (f *File) Init(ctx context.Context, name string, cfg map[string]any, opts .
 	}
 
 	// initialize semaphore
-	f.sem = semaphore.NewWeighted(int64(newCfg.ConcurrencyLimit))
+	f.sem.Store(semaphore.NewWeighted(int64(newCfg.ConcurrencyLimit)))
 
 	// build dynamic config
 	dc := new(dynConfig)
@@ -371,7 +372,7 @@ func (f *File) Update(ctx context.Context, cfgMap map[string]any) error {
 
 	// update semaphore if concurrency limit changed
 	if currCfg == nil || currCfg.ConcurrencyLimit != newCfg.ConcurrencyLimit {
-		f.sem = semaphore.NewWeighted(int64(newCfg.ConcurrencyLimit))
+		f.sem.Store(semaphore.NewWeighted(int64(newCfg.ConcurrencyLimit)))
 	}
 
 	// store new config
@@ -411,16 +412,17 @@ func (f *File) Write(ctx context.Context, rsp proto.Message, meta outputs.Meta) 
 		return
 	}
 
-	// load current config and file
+	// load current config, file, and semaphore
 	cfg := f.cfg.Load()
 	dc := f.dynCfg.Load()
 	fileHandle := f.file.Load()
+	sem := f.sem.Load()
 
-	if cfg == nil || dc == nil || fileHandle == nil {
+	if cfg == nil || dc == nil || fileHandle == nil || sem == nil {
 		return
 	}
 
-	err := f.sem.Acquire(ctx, 1)
+	err := sem.Acquire(ctx, 1)
 	if errors.Is(err, context.Canceled) {
 		return
 	}
@@ -428,7 +430,7 @@ func (f *File) Write(ctx context.Context, rsp proto.Message, meta outputs.Meta) 
 		f.logger.Warn("failed acquiring semaphore", "err", err)
 		return
 	}
-	defer f.sem.Release(1)
+	defer sem.Release(1)
 
 	numberOfReceivedMsgs.WithLabelValues(cfg.Name, (*fileHandle).Name()).Inc()
 
