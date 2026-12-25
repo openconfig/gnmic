@@ -737,15 +737,16 @@ CRPROD:
 		}
 		goto CRPROD
 	}
-	defer producer.Close()
 	k.logger.Info("initialized kafka producer", "worker", workerLogPrefix, slog.Any("config", k.String()))
 	for {
 		select {
 		case <-ctx.Done():
 			k.logger.Info("worker shutting down", "worker", workerLogPrefix)
+			producer.Close()
 			return
 		case m, ok := <-msgChan:
 			if !ok {
+				producer.Close()
 				return
 			}
 			pmsg := m.GetMsg()
