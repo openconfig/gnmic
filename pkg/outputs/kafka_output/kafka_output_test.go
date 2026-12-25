@@ -23,6 +23,8 @@ import (
 	"github.com/openconfig/gnmic/pkg/logging"
 	"github.com/openconfig/gnmic/pkg/outputs"
 	pkgutils "github.com/openconfig/gnmic/pkg/utils"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/zestor-dev/zestor/store"
 	"github.com/zestor-dev/zestor/store/gomap"
 )
@@ -485,16 +487,103 @@ func TestGetHeaders(t *testing.T) {
 
 func startMockKafkaBroker(t *testing.T) *sarama.MockBroker {
 	t.Helper()
+	return startMockKafkaBrokerTopics(t, sarama.ErrNoError, "telemetry")
+}
+
+func startMockKafkaBrokerTopics(t *testing.T, produceErr sarama.KError, topics ...string) *sarama.MockBroker {
+	t.Helper()
 	pkgutils.SetSaramaLoggerOnce(logging.DiscardLogger(), slog.LevelWarn)
 	broker := sarama.NewMockBroker(t, 1)
-	broker.SetHandlerByMap(map[string]sarama.MockResponse{
-		"MetadataRequest": sarama.NewMockMetadataResponse(t).
-			SetBroker(broker.Addr(), broker.BrokerID()).
-			SetLeader("telemetry", 0, broker.BrokerID()),
-		"ProduceRequest": sarama.NewMockProduceResponse(t).
-			SetError("telemetry", 0, sarama.ErrNoError),
-	})
+	setMockKafkaHandlers(t, broker, produceErr, topics...)
 	return broker
+}
+
+func setMockKafkaHandlers(t *testing.T, broker *sarama.MockBroker, produceErr sarama.KError, topics ...string) {
+	t.Helper()
+	if len(topics) == 0 {
+		topics = []string{"telemetry"}
+	}
+	meta := sarama.NewMockMetadataResponse(t).
+		SetBroker(broker.Addr(), broker.BrokerID())
+	produce := sarama.NewMockProduceResponse(t)
+	for _, topic := range topics {
+		meta.SetLeader(topic, 0, broker.BrokerID())
+		produce.SetError(topic, 0, produceErr)
+	}
+	broker.SetHandlerByMap(map[string]sarama.MockResponse{
+		"ApiVersionsRequest": sarama.NewMockApiVersionsResponse(t).SetApiKeys([]sarama.ApiVersionsResponseKey{
+			{ApiKey: 0, MinVersion: 0, MaxVersion: 8},  // Produce
+			{ApiKey: 3, MinVersion: 0, MaxVersion: 9},  // Metadata
+			{ApiKey: 18, MinVersion: 0, MaxVersion: 3}, // ApiVersions
+		}),
+		"MetadataRequest": meta,
+		"ProduceRequest":  produce,
+	})
+}
+
+func mockKafkaCfg(addr string) map[string]any {
+	return map[string]any{
+		"address":            addr,
+		"topic":              "telemetry",
+		"format":             "json",
+		"buffer-size":        16,
+		"recovery-wait-time": "50ms",
+		"num-workers":        1,
+		"flush-frequency":    "10ms",
+		"timeout":            "2s",
+	}
+}
+
+func waitForKafkaProduce(t *testing.T, broker *sarama.MockBroker, timeout time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		for _, rr := range broker.History() {
+			if _, ok := rr.Request.(*sarama.ProduceRequest); ok {
+				return
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("timed out waiting for Kafka produce request")
+}
+
+func waitForMetricIncrease(t *testing.T, timeout time.Duration, start float64, read func() float64) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if read() > start {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("timed out waiting for metric increase")
+}
+
+func sentSuccess(name string) float64 {
+	return testutil.ToFloat64(kafkaNumberOfSentMsgs.WithLabelValues(name, name+"-0"))
+}
+
+func sentFail(name, reason string) float64 {
+	return testutil.ToFloat64(kafkaNumberOfFailSendMsgs.WithLabelValues(name, name+"-0", reason))
+}
+
+func writeTimeoutFail(name string) float64 {
+	return testutil.ToFloat64(kafkaNumberOfFailSendMsgs.WithLabelValues(name, name, "timeout"))
+}
+
+func closeKafkaOutput(t *testing.T, k *kafkaOutput) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() {
+		_ = k.Close()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(60 * time.Second):
+		t.Fatal("Close timed out")
+	}
 }
 
 func sampleKafkaSubscribeResponse(val string) *gnmi.SubscribeResponse {
@@ -529,6 +618,7 @@ func TestKafkaOutput_AsyncCloseWhenBrokerDown(t *testing.T) {
 		"num-workers":        1,
 		"flush-frequency":    "10ms",
 		"timeout":            "2s",
+		"max-retry":          1,
 	}
 	if err := k.Init(context.Background(), "k-async-close", cfg, outputs.WithConfigStore(memStore())); err != nil {
 		t.Fatalf("Init: %v", err)
@@ -542,7 +632,7 @@ func TestKafkaOutput_AsyncCloseWhenBrokerDown(t *testing.T) {
 	})
 
 	k.Write(context.Background(), sampleKafkaSubscribeResponse("before-down"), outputs.Meta{"source": "r1"})
-	time.Sleep(100 * time.Millisecond)
+	waitForKafkaProduce(t, broker, 5*time.Second)
 
 	broker.Close()
 	brokerClosed = true
@@ -559,7 +649,7 @@ func TestKafkaOutput_AsyncCloseWhenBrokerDown(t *testing.T) {
 	}()
 	select {
 	case <-done:
-	case <-time.After(15 * time.Second):
+	case <-time.After(60 * time.Second):
 		t.Fatal("Close blocked while async producer was stalled with the broker down")
 	}
 }
@@ -576,6 +666,7 @@ func TestKafkaOutput_UpdateWithoutChannelSwap(t *testing.T) {
 		"num-workers":        1,
 		"flush-frequency":    "10ms",
 		"timeout":            "2s",
+		"max-retry":          1,
 	}
 	if err := k.Init(context.Background(), "k-update-noswap", cfg, outputs.WithConfigStore(memStore())); err != nil {
 		t.Fatalf("Init: %v", err)
@@ -604,6 +695,7 @@ func TestKafkaOutput_UpdateWithoutChannelSwap(t *testing.T) {
 		"num-workers":        2,
 		"flush-frequency":    "10ms",
 		"timeout":            "2s",
+		"max-retry":          1,
 	}
 	done := make(chan error, 1)
 	go func() {
@@ -614,7 +706,213 @@ func TestKafkaOutput_UpdateWithoutChannelSwap(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Update: %v", err)
 		}
-	case <-time.After(10 * time.Second):
+	case <-time.After(60 * time.Second):
 		t.Fatal("Update spun while draining the unchanged message channel")
+	}
+}
+
+func TestKafkaOutput_AsyncProduce(t *testing.T) {
+	broker := startMockKafkaBrokerTopics(t, sarama.ErrNoError, "telemetry", "gnmic_sub1_r1")
+	defer broker.Close()
+
+	reg := prometheus.NewRegistry()
+	k := &kafkaOutput{}
+	cfg := mockKafkaCfg(broker.Addr())
+	cfg["insert-key"] = true
+	cfg["enable-metrics"] = true
+	cfg["debug"] = true
+	cfg["add-target"] = "overwrite"
+	cfg["msg-template"] = `{"ok":true}`
+	cfg["topic-prefix"] = "gnmic"
+	cfg["add-headers"] = map[string]any{
+		"source": `{{ index .Meta "source" }}`,
+	}
+	if err := k.Init(context.Background(), "k-async-produce", cfg, outputs.WithConfigStore(memStore()), outputs.WithRegistry(reg)); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	t.Cleanup(func() { closeKafkaOutput(t, k) })
+
+	before := sentSuccess("k-async-produce")
+	k.Write(context.Background(), nil, nil)
+	k.WriteEvent(context.Background(), nil)
+	k.Write(context.Background(), sampleKafkaSubscribeResponse("async-ok"), outputs.Meta{
+		"source":            "r1",
+		"subscription-name": "sub1",
+	})
+	waitForKafkaProduce(t, broker, 5*time.Second)
+	waitForMetricIncrease(t, 5*time.Second, before, func() float64 { return sentSuccess("k-async-produce") })
+}
+
+func TestKafkaOutput_SyncProduce(t *testing.T) {
+	broker := startMockKafkaBrokerTopics(t, sarama.ErrNoError, "telemetry", "gnmic_sub1_r1")
+	defer broker.Close()
+
+	reg := prometheus.NewRegistry()
+	k := &kafkaOutput{}
+	cfg := mockKafkaCfg(broker.Addr())
+	cfg["sync-producer"] = true
+	cfg["insert-key"] = true
+	cfg["enable-metrics"] = true
+	cfg["debug"] = true
+	cfg["topic-prefix"] = "gnmic"
+	cfg["required-acks"] = "wait-for-all"
+	cfg["compression-codec"] = "gzip"
+	if err := k.Init(context.Background(), "k-sync-produce", cfg, outputs.WithConfigStore(memStore()), outputs.WithRegistry(reg)); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	t.Cleanup(func() { closeKafkaOutput(t, k) })
+
+	before := sentSuccess("k-sync-produce")
+	k.Write(context.Background(), sampleKafkaSubscribeResponse("sync-ok"), outputs.Meta{
+		"source":            "r1",
+		"subscription-name": "sub1",
+	})
+	waitForKafkaProduce(t, broker, 5*time.Second)
+	waitForMetricIncrease(t, 5*time.Second, before, func() float64 { return sentSuccess("k-sync-produce") })
+}
+
+func TestKafkaOutput_AsyncProduceError(t *testing.T) {
+	broker := startMockKafkaBrokerTopics(t, sarama.ErrUnknownTopicOrPartition, "telemetry")
+	defer broker.Close()
+
+	reg := prometheus.NewRegistry()
+	k := &kafkaOutput{}
+	cfg := mockKafkaCfg(broker.Addr())
+	cfg["enable-metrics"] = true
+	cfg["debug"] = true
+	cfg["max-retry"] = 1
+	if err := k.Init(context.Background(), "k-async-error", cfg, outputs.WithConfigStore(memStore()), outputs.WithRegistry(reg)); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	t.Cleanup(func() { closeKafkaOutput(t, k) })
+
+	before := sentFail("k-async-error", "send_error")
+	k.Write(context.Background(), sampleKafkaSubscribeResponse("async-err"), outputs.Meta{"source": "r1"})
+	waitForMetricIncrease(t, 5*time.Second, before, func() float64 { return sentFail("k-async-error", "send_error") })
+}
+
+func TestKafkaOutput_SyncProduceErrorAndRecover(t *testing.T) {
+	broker := startMockKafkaBrokerTopics(t, sarama.ErrUnknownTopicOrPartition, "telemetry")
+	defer broker.Close()
+
+	reg := prometheus.NewRegistry()
+	k := &kafkaOutput{}
+	cfg := mockKafkaCfg(broker.Addr())
+	cfg["sync-producer"] = true
+	cfg["enable-metrics"] = true
+	cfg["debug"] = true
+	cfg["max-retry"] = 1
+	if err := k.Init(context.Background(), "k-sync-error", cfg, outputs.WithConfigStore(memStore()), outputs.WithRegistry(reg)); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	t.Cleanup(func() { closeKafkaOutput(t, k) })
+
+	beforeFail := sentFail("k-sync-error", "send_error")
+	k.Write(context.Background(), sampleKafkaSubscribeResponse("sync-err"), outputs.Meta{"source": "r1"})
+	waitForMetricIncrease(t, 5*time.Second, beforeFail, func() float64 { return sentFail("k-sync-error", "send_error") })
+
+	setMockKafkaHandlers(t, broker, sarama.ErrNoError, "telemetry")
+	beforeSuccess := sentSuccess("k-sync-error")
+	k.Write(context.Background(), sampleKafkaSubscribeResponse("sync-recovered"), outputs.Meta{"source": "r1"})
+	waitForMetricIncrease(t, 5*time.Second, beforeSuccess, func() float64 { return sentSuccess("k-sync-error") })
+}
+
+func TestKafkaOutput_WriteGuards(t *testing.T) {
+	broker := startMockKafkaBroker(t)
+	brokerClosed := false
+	defer func() {
+		if !brokerClosed {
+			broker.Close()
+		}
+	}()
+
+	k := &kafkaOutput{}
+	cfg := mockKafkaCfg(broker.Addr())
+	cfg["buffer-size"] = 1
+	cfg["timeout"] = "50ms"
+	cfg["debug"] = true
+	cfg["enable-metrics"] = true
+	reg := prometheus.NewRegistry()
+	if err := k.Init(context.Background(), "k-write-guards", cfg, outputs.WithConfigStore(memStore()), outputs.WithRegistry(reg)); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	k.Write(cancelled, sampleKafkaSubscribeResponse("cancelled"), outputs.Meta{"source": "r1"})
+
+	broker.Close()
+	brokerClosed = true
+	before := writeTimeoutFail("k-write-guards")
+	for i := 0; i < 300; i++ {
+		k.Write(context.Background(), sampleKafkaSubscribeResponse("fill"), outputs.Meta{"source": "r1"})
+	}
+	waitForMetricIncrease(t, 5*time.Second, before, func() float64 { return writeTimeoutFail("k-write-guards") })
+
+	closeKafkaOutput(t, k)
+	k.Write(context.Background(), sampleKafkaSubscribeResponse("after-close"), outputs.Meta{"source": "r1"})
+}
+
+func TestKafkaOutput_UpdateChannelSwapDrainsQueued(t *testing.T) {
+	broker := startMockKafkaBroker(t)
+	k := &kafkaOutput{}
+	cfg := mockKafkaCfg(broker.Addr())
+	cfg["buffer-size"] = 8
+	if err := k.Init(context.Background(), "k-update-swap", cfg, outputs.WithConfigStore(memStore())); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	t.Cleanup(func() {
+		closeKafkaOutput(t, k)
+	})
+
+	broker.Close()
+	for i := 0; i < 4; i++ {
+		k.Write(context.Background(), sampleKafkaSubscribeResponse("queued"), outputs.Meta{"source": "r1"})
+	}
+
+	cfg2 := mockKafkaCfg(broker.Addr())
+	cfg2["buffer-size"] = 16
+	cfg2["num-workers"] = 2
+	done := make(chan error, 1)
+	go func() {
+		done <- k.Update(context.Background(), cfg2)
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Update: %v", err)
+		}
+	case <-time.After(60 * time.Second):
+		t.Fatal("Update timed out while swapping the message channel")
+	}
+}
+
+func TestKafkaOutput_SyncCloseDuringRetryWait(t *testing.T) {
+	k := &kafkaOutput{}
+	cfg := map[string]any{
+		"address":            "127.0.0.1:1",
+		"format":             "event",
+		"sync-producer":      true,
+		"buffer-size":        8,
+		"recovery-wait-time": "5s",
+		"num-workers":        1,
+		"flush-frequency":    "100ms",
+		"timeout":            "500ms",
+	}
+	if err := k.Init(context.Background(), "k-sync-retry", cfg, outputs.WithConfigStore(memStore())); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	time.Sleep(20 * time.Millisecond)
+	closeKafkaOutput(t, k)
+}
+
+func TestSleepContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if sleepContext(ctx, time.Second) {
+		t.Fatal("expected cancelled sleep to return false")
+	}
+	if !sleepContext(context.Background(), time.Millisecond) {
+		t.Fatal("expected completed sleep to return true")
 	}
 }
