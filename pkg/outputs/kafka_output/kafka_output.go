@@ -432,41 +432,42 @@ func (k *kafkaOutput) Update(ctx context.Context, cfg map[string]any) error {
 		k.wg = newWG
 		k.msgChan.Store(&newChan)
 
-		k.wg.Add(currCfg.NumWorkers)
-		for i := 0; i < currCfg.NumWorkers; i++ {
+		k.wg.Add(newCfg.NumWorkers)
+		for i := 0; i < newCfg.NumWorkers; i++ {
 			cfgCopy := *baseCfg
 			cfgCopy.ClientID = fmt.Sprintf("%s-%d", baseCfg.ClientID, i)
 			go k.worker(runCtx, i, &cfgCopy, newChan, k.wg)
 		}
 
-		drainDone := make(chan struct{})
-		go func() {
-			defer close(drainDone)
-			for {
-				select {
-				case <-ctx.Done():
-					return
-				case msg, ok := <-oldMsgChan:
-					if !ok {
-						return
-					}
-					select {
-					case newChan <- msg:
-					default:
-					}
-				default:
-					return
-				}
-			}
-		}()
-		// wait for drain to complete
-		<-drainDone
 		// cancel old workers and loops
 		if oldCancel != nil {
 			oldCancel()
 		}
 		if oldWG != nil {
 			oldWG.Wait()
+		}
+		if swapChannel {
+			drainDone := make(chan struct{})
+			go func() {
+				defer close(drainDone)
+				for {
+					select {
+					case <-ctx.Done():
+						return
+					case msg, ok := <-oldMsgChan:
+						if !ok {
+							return
+						}
+						select {
+						case newChan <- msg:
+						default:
+						}
+					default:
+						return
+					}
+				}
+			}()
+			<-drainDone
 		}
 	}
 	k.logger.Info("updated kafka output", slog.Any("config", k.String()))
@@ -616,7 +617,9 @@ CRPROD:
 	producer, err = sarama.NewAsyncProducer(strings.Split(cfg.Address, ","), kafkaCfg)
 	if err != nil {
 		k.logger.Error("failed to create kafka producer", "worker", workerLogPrefix, "err", err)
-		time.Sleep(cfg.RecoveryWaitTime)
+		if !sleepContext(ctx, cfg.RecoveryWaitTime) {
+			return
+		}
 		goto CRPROD
 	}
 	defer producer.Close()
@@ -625,8 +628,6 @@ CRPROD:
 	go func() {
 		for {
 			select {
-			case <-ctx.Done():
-				return
 			case msg, ok := <-producer.Successes():
 				if !ok {
 					return
@@ -710,7 +711,12 @@ CRPROD:
 					start = time.Now()
 					msg.Metadata = start
 				}
-				producer.Input() <- msg
+				select {
+				case <-ctx.Done():
+					k.logger.Info("worker shutting down", "worker", workerLogPrefix)
+					return
+				case producer.Input() <- msg:
+				}
 			}
 		}
 	}
@@ -723,22 +729,28 @@ func (k *kafkaOutput) syncProducerWorker(ctx context.Context, idx int, kafkaCfg 
 	workerLogPrefix := fmt.Sprintf("worker-%d", idx)
 	k.logger.Info("worker starting", "worker", workerLogPrefix)
 CRPROD:
+	if ctx.Err() != nil {
+		return
+	}
 	cfg := k.cfg.Load()
 	producer, err = sarama.NewSyncProducer(strings.Split(cfg.Address, ","), kafkaCfg)
 	if err != nil {
 		k.logger.Error("failed to create kafka producer", "worker", workerLogPrefix, "err", err)
-		time.Sleep(cfg.RecoveryWaitTime)
+		if !sleepContext(ctx, cfg.RecoveryWaitTime) {
+			return
+		}
 		goto CRPROD
 	}
-	defer producer.Close()
 	k.logger.Info("initialized kafka producer", "worker", workerLogPrefix, slog.Any("config", k.String()))
 	for {
 		select {
 		case <-ctx.Done():
 			k.logger.Info("worker shutting down", "worker", workerLogPrefix)
+			producer.Close()
 			return
 		case m, ok := <-msgChan:
 			if !ok {
+				producer.Close()
 				return
 			}
 			pmsg := m.GetMsg()
@@ -796,7 +808,9 @@ CRPROD:
 						kafkaNumberOfFailSendMsgs.WithLabelValues(cfg.Name, kafkaCfg.ClientID, "send_error").Inc()
 					}
 					producer.Close()
-					time.Sleep(cfg.RecoveryWaitTime)
+					if !sleepContext(ctx, cfg.RecoveryWaitTime) {
+						return
+					}
 					goto CRPROD
 				}
 				if cfg.EnableMetrics {
@@ -949,6 +963,17 @@ func needsProducerRestart(old, nw *config) bool {
 		return true
 	}
 	return false
+}
+
+func sleepContext(ctx context.Context, d time.Duration) bool {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
+	}
 }
 
 func needsWorkerRestart(old, nw *config) bool {

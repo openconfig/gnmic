@@ -404,3 +404,43 @@ func TestNatsOutput_UpdateFromUnreachableBroker(t *testing.T) {
 		t.Fatal("timed out waiting for message after switching from unreachable broker")
 	}
 }
+
+func TestNatsOutput_CloseDuringPublishRetryWait(t *testing.T) {
+	ns := startTestNATSServer(t)
+
+	n := &NatsOutput{}
+	cfg := map[string]any{
+		"address":           ns.ClientURL(),
+		"subject":           "telemetry",
+		"format":            "json",
+		"buffer-size":       4,
+		"connect-time-wait": "5s",
+		"num-workers":       1,
+		"write-timeout":     "2s",
+	}
+	if err := n.Init(context.Background(), "nats-publish-retry", cfg, outputs.WithConfigStore(memStore())); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	t.Cleanup(func() { _ = n.Close() })
+	waitForNATSClients(t, ns, 1, 3*time.Second)
+
+	ns.Shutdown()
+	ns.WaitForShutdown()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		n.Write(context.Background(), sampleNATSProtoMsg("during-outage"), outputs.Meta{"source": "r1"})
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	done := make(chan struct{})
+	go func() {
+		_ = n.Close()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Close blocked in NATS publish retry wait")
+	}
+}

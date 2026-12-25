@@ -442,14 +442,18 @@ DIAL:
 	udpAddr, err := net.ResolveUDPAddr("udp", cfg.Address)
 	if err != nil {
 		u.logger.Error("failed to resolve UDP address", "err", err)
-		time.Sleep(cfg.RetryInterval)
+		if !sleepContext(ctx, cfg.RetryInterval) {
+			return
+		}
 		goto DIAL
 	}
 
 	conn, err := net.DialUDP("udp", nil, udpAddr)
 	if err != nil {
 		u.logger.Error("failed to dial UDP", "err", err)
-		time.Sleep(cfg.RetryInterval)
+		if !sleepContext(ctx, cfg.RetryInterval) {
+			return
+		}
 		goto DIAL
 	}
 	defer conn.Close()
@@ -483,10 +487,23 @@ DIAL:
 			if err != nil {
 				u.logger.Error("failed sending UDP bytes", "err", err)
 				conn.Close()
-				time.Sleep(cfg.RetryInterval)
+				if !sleepContext(ctx, cfg.RetryInterval) {
+					return
+				}
 				goto DIAL
 			}
 		}
+	}
+}
+
+func sleepContext(ctx context.Context, d time.Duration) bool {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
 	}
 }
 

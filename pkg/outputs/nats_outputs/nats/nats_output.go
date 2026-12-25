@@ -597,7 +597,9 @@ CRCONN:
 			if err := n.publishEvent(natsConn, ev, i); err != nil {
 				n.logger.Debug("closing connection to NATS", "worker", workerLogPrefix)
 				natsConn.Close()
-				time.Sleep(n.cfg.Load().ConnectTimeWait)
+				if !sleepContext(ctx, n.cfg.Load().ConnectTimeWait) {
+					return
+				}
 				n.logger.Debug("reconnecting to NATS", "worker", workerLogPrefix)
 				goto CRCONN
 			}
@@ -652,7 +654,9 @@ CRCONN:
 					n.logger.Debug("closing connection to NATS", "worker", workerLogPrefix, "subject", subject)
 
 					natsConn.Close()
-					time.Sleep(cfg.ConnectTimeWait)
+					if !sleepContext(ctx, cfg.ConnectTimeWait) {
+						return
+					}
 
 					n.logger.Debug("reconnecting to NATS", "worker", workerLogPrefix)
 					goto CRCONN
@@ -791,6 +795,17 @@ func (n *NatsOutput) subjectName(meta outputs.Meta, cfg *Config) string {
 		return ssb.String()
 	}
 	return strings.ReplaceAll(cfg.Subject, " ", "_")
+}
+
+func sleepContext(ctx context.Context, d time.Duration) bool {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
+	}
 }
 
 func channelNeedsSwap(old, nw *Config) bool {

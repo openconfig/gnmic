@@ -322,3 +322,27 @@ func TestUDP_UpdateDeliversToNewListener(t *testing.T) {
 		}
 	}
 }
+
+func TestUDP_CloseDuringRetryWait(t *testing.T) {
+	u := &udpSock{}
+	cfg := map[string]any{
+		"address":        "256.256.256.256:9",
+		"format":         "json",
+		"retry-interval": "5s",
+	}
+	if err := u.Init(context.Background(), "udp-retry", cfg, outputs.WithConfigStore(newStore())); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	time.Sleep(20 * time.Millisecond)
+
+	done := make(chan struct{})
+	go func() {
+		_ = u.Close()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Close blocked in UDP retry wait")
+	}
+}
