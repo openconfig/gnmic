@@ -13,8 +13,12 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/openconfig/gnmi/proto/gnmi"
 	"github.com/openconfig/gnmic/pkg/outputs"
 	"github.com/zestor-dev/zestor/store"
 	"github.com/zestor-dev/zestor/store/gomap"
@@ -217,5 +221,169 @@ func TestFile_Predicates(t *testing.T) {
 	}
 	if !rotationChanged(&rotationConfig{MaxSize: 1}, &rotationConfig{MaxSize: 2}) {
 		t.Errorf("max size change should be changed")
+	}
+}
+
+type blockingFile struct {
+	name      string
+	firstOnce sync.Once
+	started   chan struct{}
+	unblock   chan struct{}
+	writes    atomic.Int32
+}
+
+func (b *blockingFile) Close() error { return nil }
+func (b *blockingFile) Name() string { return b.name }
+func (b *blockingFile) Write(p []byte) (int, error) {
+	b.firstOnce.Do(func() {
+		close(b.started)
+		<-b.unblock
+	})
+	b.writes.Add(1)
+	return len(p), nil
+}
+
+func testSubscribeResponse() *gnmi.SubscribeResponse {
+	return &gnmi.SubscribeResponse{
+		Response: &gnmi.SubscribeResponse_Update{
+			Update: &gnmi.Notification{
+				Timestamp: 1,
+				Update: []*gnmi.Update{
+					{
+						Path: &gnmi.Path{
+							Elem: []*gnmi.PathElem{{Name: "a"}},
+						},
+						Val: &gnmi.TypedValue{
+							Value: &gnmi.TypedValue_IntVal{IntVal: 1},
+						},
+					},
+				},
+			},
+		},
+	}
+}
+
+// TestFile_UpdateConcurrencyLimitWhileWriterWaiting reproduces the bug where
+// Update replaces the semaphore while a Write goroutine is blocked acquiring
+// the previous semaphore. Once unblocked, the writer must release the same
+// semaphore instance it acquired instead of panicking with
+// "semaphore: released more than held" on the newly created semaphore.
+func TestFile_UpdateConcurrencyLimitWhileWriterWaiting(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "out.log")
+	f := &File{}
+	cfg := map[string]any{
+		"filename":          path,
+		"format":            "json",
+		"concurrency-limit": 1,
+	}
+	if err := f.Init(context.Background(), "out1", cfg, outputs.WithConfigStore(newStore())); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	defer f.Close()
+
+	bf := &blockingFile{
+		name:    path,
+		started: make(chan struct{}),
+		unblock: make(chan struct{}),
+	}
+	var fh file = bf
+	oldFile := f.file.Swap(&fh)
+	if oldFile != nil {
+		(*oldFile).Close()
+	}
+
+	ctx := context.Background()
+	rsp := testSubscribeResponse()
+	meta := outputs.Meta{"source": "r1"}
+
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		f.Write(ctx, rsp, meta)
+	}()
+
+	// Wait until the first writer holds the single semaphore permit.
+	<-bf.started
+
+	g2Started := make(chan struct{})
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		close(g2Started)
+		f.Write(ctx, rsp, meta)
+	}()
+	<-g2Started
+	// Give the second writer a moment to block inside Acquire on the old semaphore.
+	time.Sleep(20 * time.Millisecond)
+
+	// Update concurrency-limit while keeping the same filename so the file is not reopened.
+	cfg2 := map[string]any{
+		"filename":          path,
+		"format":            "json",
+		"concurrency-limit": 2,
+	}
+	if err := f.Update(ctx, cfg2); err != nil {
+		t.Fatalf("Update: %v", err)
+	}
+
+	// Unblock the first writer so the second writer acquires and later releases.
+	close(bf.unblock)
+	wg.Wait()
+
+	if got := bf.writes.Load(); got != 2 {
+		t.Fatalf("writes = %d, want 2", got)
+	}
+}
+
+func TestFile_ConcurrentWriteAndUpdateConcurrencyLimit(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "out.log")
+	f := &File{}
+	cfg := map[string]any{
+		"filename":          path,
+		"format":            "json",
+		"concurrency-limit": 2,
+	}
+	if err := f.Init(context.Background(), "out1", cfg, outputs.WithConfigStore(newStore())); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	defer f.Close()
+
+	ctx := context.Background()
+	rsp := testSubscribeResponse()
+	meta := outputs.Meta{"source": "r1"}
+
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range 50 {
+				f.Write(ctx, rsp, meta)
+			}
+		}()
+	}
+
+	limits := []int{1, 4, 2, 8}
+	for i := range 20 {
+		if err := f.Update(ctx, map[string]any{
+			"filename":          path,
+			"format":            "json",
+			"concurrency-limit": limits[i%len(limits)],
+		}); err != nil {
+			t.Fatalf("Update %d: %v", i, err)
+		}
+	}
+
+	wg.Wait()
+
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+	if got := strings.Count(string(b), "\n"); got != 8*50 {
+		t.Fatalf("lines written = %d, want %d", got, 8*50)
 	}
 }
