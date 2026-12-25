@@ -16,9 +16,13 @@ import (
 	"text/template"
 	"time"
 
+	"log/slog"
+
 	"github.com/IBM/sarama"
+	"github.com/openconfig/gnmi/proto/gnmi"
 	"github.com/openconfig/gnmic/pkg/logging"
 	"github.com/openconfig/gnmic/pkg/outputs"
+	pkgutils "github.com/openconfig/gnmic/pkg/utils"
 	"github.com/zestor-dev/zestor/store"
 	"github.com/zestor-dev/zestor/store/gomap"
 )
@@ -476,5 +480,141 @@ func TestGetHeaders(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func startMockKafkaBroker(t *testing.T) *sarama.MockBroker {
+	t.Helper()
+	pkgutils.SetSaramaLoggerOnce(logging.DiscardLogger(), slog.LevelWarn)
+	broker := sarama.NewMockBroker(t, 1)
+	broker.SetHandlerByMap(map[string]sarama.MockResponse{
+		"MetadataRequest": sarama.NewMockMetadataResponse(t).
+			SetBroker(broker.Addr(), broker.BrokerID()).
+			SetLeader("telemetry", 0, broker.BrokerID()),
+		"ProduceRequest": sarama.NewMockProduceResponse(t).
+			SetError("telemetry", 0, sarama.ErrNoError),
+	})
+	return broker
+}
+
+func sampleKafkaSubscribeResponse(val string) *gnmi.SubscribeResponse {
+	return &gnmi.SubscribeResponse{
+		Response: &gnmi.SubscribeResponse_Update{
+			Update: &gnmi.Notification{
+				Timestamp: 1700000000000000000,
+				Update: []*gnmi.Update{
+					{
+						Path: &gnmi.Path{
+							Elem: []*gnmi.PathElem{{Name: "system"}, {Name: "state"}},
+						},
+						Val: &gnmi.TypedValue{
+							Value: &gnmi.TypedValue_StringVal{StringVal: val},
+						},
+					},
+				},
+			},
+		},
+	}
+}
+
+func TestKafkaOutput_AsyncCloseWhenBrokerDown(t *testing.T) {
+	broker := startMockKafkaBroker(t)
+	k := &kafkaOutput{}
+	cfg := map[string]any{
+		"address":            broker.Addr(),
+		"topic":              "telemetry",
+		"format":             "json",
+		"buffer-size":        512,
+		"recovery-wait-time": "50ms",
+		"num-workers":        1,
+		"flush-frequency":    "10ms",
+		"timeout":            "2s",
+	}
+	if err := k.Init(context.Background(), "k-async-close", cfg, outputs.WithConfigStore(memStore())); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	brokerClosed := false
+	t.Cleanup(func() {
+		_ = k.Close()
+		if !brokerClosed {
+			broker.Close()
+		}
+	})
+
+	k.Write(context.Background(), sampleKafkaSubscribeResponse("before-down"), outputs.Meta{"source": "r1"})
+	time.Sleep(100 * time.Millisecond)
+
+	broker.Close()
+	brokerClosed = true
+
+	for i := 0; i < 400; i++ {
+		k.Write(context.Background(), sampleKafkaSubscribeResponse("during-down"), outputs.Meta{"source": "r1"})
+	}
+	time.Sleep(100 * time.Millisecond)
+
+	done := make(chan struct{})
+	go func() {
+		_ = k.Close()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(15 * time.Second):
+		t.Fatal("Close blocked while async producer was stalled with the broker down")
+	}
+}
+
+func TestKafkaOutput_UpdateWithoutChannelSwap(t *testing.T) {
+	broker := startMockKafkaBroker(t)
+	k := &kafkaOutput{}
+	cfg := map[string]any{
+		"address":            broker.Addr(),
+		"topic":              "telemetry",
+		"format":             "json",
+		"buffer-size":        512,
+		"recovery-wait-time": "50ms",
+		"num-workers":        1,
+		"flush-frequency":    "10ms",
+		"timeout":            "2s",
+	}
+	if err := k.Init(context.Background(), "k-update-noswap", cfg, outputs.WithConfigStore(memStore())); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	brokerClosed := false
+	t.Cleanup(func() {
+		_ = k.Close()
+		if !brokerClosed {
+			broker.Close()
+		}
+	})
+
+	broker.Close()
+	brokerClosed = true
+	for i := 0; i < 400; i++ {
+		k.Write(context.Background(), sampleKafkaSubscribeResponse("queued"), outputs.Meta{"source": "r1"})
+	}
+	time.Sleep(100 * time.Millisecond)
+
+	cfg2 := map[string]any{
+		"address":            broker.Addr(),
+		"topic":              "telemetry",
+		"format":             "json",
+		"buffer-size":        512,
+		"recovery-wait-time": "50ms",
+		"num-workers":        2,
+		"flush-frequency":    "10ms",
+		"timeout":            "2s",
+	}
+	done := make(chan error, 1)
+	go func() {
+		done <- k.Update(context.Background(), cfg2)
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Update: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Update spun while draining the unchanged message channel")
 	}
 }

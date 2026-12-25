@@ -439,34 +439,35 @@ func (k *kafkaOutput) Update(ctx context.Context, cfg map[string]any) error {
 			go k.worker(runCtx, i, &cfgCopy, newChan, k.wg)
 		}
 
-		drainDone := make(chan struct{})
-		go func() {
-			defer close(drainDone)
-			for {
-				select {
-				case <-ctx.Done():
-					return
-				case msg, ok := <-oldMsgChan:
-					if !ok {
-						return
-					}
-					select {
-					case newChan <- msg:
-					default:
-					}
-				default:
-					return
-				}
-			}
-		}()
-		// wait for drain to complete
-		<-drainDone
 		// cancel old workers and loops
 		if oldCancel != nil {
 			oldCancel()
 		}
 		if oldWG != nil {
 			oldWG.Wait()
+		}
+		if swapChannel {
+			drainDone := make(chan struct{})
+			go func() {
+				defer close(drainDone)
+				for {
+					select {
+					case <-ctx.Done():
+						return
+					case msg, ok := <-oldMsgChan:
+						if !ok {
+							return
+						}
+						select {
+						case newChan <- msg:
+						default:
+						}
+					default:
+						return
+					}
+				}
+			}()
+			<-drainDone
 		}
 	}
 	k.logger.Info("updated kafka output", slog.Any("config", k.String()))
@@ -627,8 +628,6 @@ CRPROD:
 	go func() {
 		for {
 			select {
-			case <-ctx.Done():
-				return
 			case msg, ok := <-producer.Successes():
 				if !ok {
 					return
@@ -712,7 +711,12 @@ CRPROD:
 					start = time.Now()
 					msg.Metadata = start
 				}
-				producer.Input() <- msg
+				select {
+				case <-ctx.Done():
+					k.logger.Info("worker shutting down", "worker", workerLogPrefix)
+					return
+				case producer.Input() <- msg:
+				}
 			}
 		}
 	}
