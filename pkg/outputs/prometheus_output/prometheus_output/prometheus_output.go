@@ -70,8 +70,9 @@ type prometheusOutput struct {
 	eventChan *atomic.Pointer[chan *formatters.EventMsg]
 	msgChan   *atomic.Pointer[chan *outputs.ProtoMsg]
 
-	wg     *sync.WaitGroup
-	server *http.Server
+	wg       *sync.WaitGroup
+	server   *http.Server
+	listener net.Listener
 
 	updateMu sync.Mutex
 	sync.Mutex
@@ -260,16 +261,18 @@ func (p *prometheusOutput) Init(ctx context.Context, name string, cfg map[string
 	mux := http.NewServeMux()
 	mux.Handle(newCfg.Path, promHandler)
 
-	p.server = &http.Server{
+	server := &http.Server{
 		Addr:    newCfg.Listen,
 		Handler: mux,
 	}
+	p.server = server
 
 	// create tcp listener
 	listener, err := p.createListenerFor(newCfg)
 	if err != nil {
 		return err
 	}
+	p.listener = listener
 
 	// start worker
 	p.wg.Add(newCfg.NumWorkers)
@@ -289,8 +292,7 @@ func (p *prometheusOutput) Init(ctx context.Context, name string, cfg map[string
 	go func() {
 		defer p.wg.Done()
 		defer listener.Close()
-		err = p.server.Serve(listener)
-		if err != nil && err != http.ErrServerClosed {
+		if err := server.Serve(listener); err != nil && err != http.ErrServerClosed {
 			p.logger.Error("prometheus server error", "err", err)
 		}
 	}()
@@ -422,14 +424,12 @@ func (p *prometheusOutput) Update(ctx context.Context, cfg map[string]any) error
 	var newListener net.Listener
 	var newServer *http.Server
 	if rebuildHTTPServer {
-		reusePort := currCfg != nil && listenPort(currCfg.Listen) == listenPort(tmp.Listen)
+		p.Lock()
+		bound := p.listener
+		p.Unlock()
+		reusePort := currCfg != nil && listenPortBound(bound, currCfg.Listen) == listenPort(tmp.Listen)
 		if reusePort {
-			p.Lock()
-			oldServer := p.server
-			p.Unlock()
-			if oldServer != nil {
-				_ = oldServer.Close()
-			}
+			p.closeHTTPServer()
 		}
 		var err error
 		newListener, err = p.createListenerFor(&tmp)
@@ -445,12 +445,7 @@ func (p *prometheusOutput) Update(ctx context.Context, cfg map[string]any) error
 			return err
 		}
 		if !reusePort {
-			p.Lock()
-			oldServer := p.server
-			p.Unlock()
-			if oldServer != nil {
-				_ = oldServer.Close()
-			}
+			p.closeHTTPServer()
 		}
 		newServer = &http.Server{
 			Addr:    tmp.Listen,
@@ -490,6 +485,7 @@ func (p *prometheusOutput) Update(ctx context.Context, cfg map[string]any) error
 	p.runCtx, p.runCfn = runCtx, runCfn
 	if newServer != nil {
 		p.server = newServer
+		p.listener = newListener
 	}
 	p.Unlock()
 
@@ -568,6 +564,33 @@ func listenPort(addr string) string {
 	return port
 }
 
+func listenPortBound(listener net.Listener, configured string) string {
+	if listener != nil {
+		if addr, ok := listener.Addr().(*net.TCPAddr); ok && addr.Port != 0 {
+			return strconv.Itoa(addr.Port)
+		}
+	}
+	return listenPort(configured)
+}
+
+// closeHTTPServer closes the current HTTP server and its listener.
+// Server.Close only closes listeners that Serve has already registered, so the
+// listener is closed explicitly to release the port even if Serve has not started.
+func (p *prometheusOutput) closeHTTPServer() {
+	p.Lock()
+	server := p.server
+	listener := p.listener
+	p.server = nil
+	p.listener = nil
+	p.Unlock()
+	if server != nil {
+		_ = server.Close()
+	}
+	if listener != nil {
+		_ = listener.Close()
+	}
+}
+
 func (p *prometheusOutput) serveHTTP(c *config) error {
 	reg := prometheus.NewRegistry()
 	if err := reg.Register(p); err != nil {
@@ -586,6 +609,7 @@ func (p *prometheusOutput) serveHTTP(c *config) error {
 	}
 	p.Lock()
 	p.server = server
+	p.listener = listener
 	p.Unlock()
 	p.wg.Add(1)
 	go func() {
@@ -712,6 +736,7 @@ func (p *prometheusOutput) Close() error {
 	consulClient := p.consulClient
 	gnmiCache := p.gnmiCache
 	server := p.server
+	listener := p.listener
 	runCfn := p.runCfn
 	cfg := p.cfg.Load()
 	p.Unlock()
@@ -741,6 +766,9 @@ func (p *prometheusOutput) Close() error {
 		if err != nil {
 			p.logger.Error("failed to shutdown http server", "err", err)
 		}
+	}
+	if listener != nil {
+		_ = listener.Close()
 	}
 	p.logger.Info("closed")
 	p.wg.Wait()

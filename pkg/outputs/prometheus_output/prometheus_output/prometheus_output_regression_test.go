@@ -16,16 +16,9 @@ import (
 )
 
 func TestPrometheus_SamePortListenRewrite(t *testing.T) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	port := ln.Addr().(*net.TCPAddr).Port
-	_ = ln.Close()
-
 	p := &prometheusOutput{}
 	cfg := map[string]any{
-		"listen":      "127.0.0.1:" + itoa(port),
+		"listen":      "127.0.0.1:0",
 		"path":        "/metrics",
 		"expiration":  "60s",
 		"timeout":     "1s",
@@ -37,17 +30,34 @@ func TestPrometheus_SamePortListenRewrite(t *testing.T) {
 	}
 	defer p.Close()
 
+	p.Lock()
+	listener := p.listener
+	p.Unlock()
+	if listener == nil {
+		t.Fatal("prometheus listener was not stored")
+	}
+	port := listener.Addr().(*net.TCPAddr).Port
+
 	cfg["listen"] = ":" + itoa(port)
 	if err := p.Update(context.Background(), cfg); err != nil {
 		t.Fatalf("same-port listen rewrite failed: %v", err)
+	}
+
+	cfg["listen"] = "127.0.0.1:" + itoa(port)
+	if err := p.Update(context.Background(), cfg); err != nil {
+		t.Fatalf("same-port listen rewrite back to host:port failed: %v", err)
 	}
 }
 
 func TestPrometheus_UpdateDoesNotHangOnSilentConsul(t *testing.T) {
 	silent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		time.Sleep(30 * time.Second)
+		select {
+		case <-r.Context().Done():
+		case <-time.After(30 * time.Second):
+		}
 	}))
 	defer silent.Close()
+	defer silent.CloseClientConnections()
 
 	p := &prometheusOutput{}
 	cfg := map[string]any{
