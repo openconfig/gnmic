@@ -360,7 +360,7 @@ func TestRunBootstrapDial_noConfigLogsError(t *testing.T) {
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		o.runBootstrapDial(context.Background())
+		o.runBootstrapDial(context.Background(), o.wg)
 	}()
 	wg.Wait()
 }

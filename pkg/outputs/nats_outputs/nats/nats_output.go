@@ -280,8 +280,11 @@ func (n *NatsOutput) Update(ctx context.Context, cfg map[string]any) error {
 	if err != nil {
 		return err
 	}
-	n.setDefaultsFor(newCfg)
 	currCfg := n.cfg.Load()
+	if newCfg.Name == "" && currCfg != nil {
+		newCfg.Name = currCfg.Name
+	}
+	n.setDefaultsFor(newCfg)
 
 	swapChannel := channelNeedsSwap(currCfg, newCfg)
 	restartWorkers := needsWorkerRestart(currCfg, newCfg)
@@ -578,10 +581,8 @@ CRCONN:
 	natsConn, err = n.createNATSConn(ctx, cfg, i)
 	if err != nil {
 		n.logger.Error("failed to create connection", "worker", workerLogPrefix, "err", err)
-		select {
-		case <-ctx.Done():
+		if !outputs.SleepContext(ctx, cfg.ConnectTimeWait) {
 			return
-		case <-time.After(cfg.ConnectTimeWait):
 		}
 		goto CRCONN
 	}
@@ -597,7 +598,7 @@ CRCONN:
 			if err := n.publishEvent(natsConn, ev, i); err != nil {
 				n.logger.Debug("closing connection to NATS", "worker", workerLogPrefix)
 				natsConn.Close()
-				if !sleepContext(ctx, n.cfg.Load().ConnectTimeWait) {
+				if !outputs.SleepContext(ctx, n.cfg.Load().ConnectTimeWait) {
 					return
 				}
 				n.logger.Debug("reconnecting to NATS", "worker", workerLogPrefix)
@@ -654,7 +655,7 @@ CRCONN:
 					n.logger.Debug("closing connection to NATS", "worker", workerLogPrefix, "subject", subject)
 
 					natsConn.Close()
-					if !sleepContext(ctx, cfg.ConnectTimeWait) {
+					if !outputs.SleepContext(ctx, cfg.ConnectTimeWait) {
 						return
 					}
 
@@ -795,17 +796,6 @@ func (n *NatsOutput) subjectName(meta outputs.Meta, cfg *Config) string {
 		return ssb.String()
 	}
 	return strings.ReplaceAll(cfg.Subject, " ", "_")
-}
-
-func sleepContext(ctx context.Context, d time.Duration) bool {
-	timer := time.NewTimer(d)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return false
-	case <-timer.C:
-		return true
-	}
 }
 
 func channelNeedsSwap(old, nw *Config) bool {

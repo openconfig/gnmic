@@ -111,7 +111,7 @@ func TestRunBootstrapDial_cancelledBeforeDial(t *testing.T) {
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		o.runBootstrapDial(ctx)
+		o.runBootstrapDial(ctx, o.wg)
 	}()
 	wg.Wait()
 	require.Equal(t, int32(0), n.Load())
@@ -136,7 +136,7 @@ func TestRunBootstrapDial_successStoresConn(t *testing.T) {
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		o.runBootstrapDial(context.Background())
+		o.runBootstrapDial(context.Background(), o.wg)
 	}()
 	wg.Wait()
 

@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -21,6 +22,7 @@ import (
 	"github.com/hashicorp/consul/api"
 
 	"github.com/openconfig/gnmic/pkg/logging"
+	"github.com/openconfig/gnmic/pkg/utils"
 )
 
 const (
@@ -72,6 +74,7 @@ func (p *prometheusOutput) registerService(ctx context.Context) {
 		Scheme:     "http",
 		Datacenter: cfg.ServiceRegistration.Datacenter,
 		Token:      cfg.ServiceRegistration.Token,
+		HttpClient: &http.Client{Timeout: 5 * time.Second},
 	}
 	if cfg.ServiceRegistration.Username != "" && cfg.ServiceRegistration.Password != "" {
 		clientConfig.HttpAuth = &api.HttpBasicAuth{
@@ -101,10 +104,7 @@ INITCONSUL:
 	client, err = api.NewClient(clientConfig)
 	if err != nil {
 		p.logger.Warn("failed to connect to consul", "err", err)
-		select {
-		case <-ctx.Done():
-		case <-time.After(1 * time.Second):
-		}
+		_ = utils.SleepContext(ctx, time.Second)
 		goto INITCONSUL
 	}
 	p.Lock()
@@ -113,10 +113,7 @@ INITCONSUL:
 	self, err := client.Agent().Self()
 	if err != nil {
 		p.logger.Warn("failed to connect to consul", "err", err)
-		select {
-		case <-ctx.Done():
-		case <-time.After(1 * time.Second):
-		}
+		_ = utils.SleepContext(ctx, time.Second)
 		goto INITCONSUL
 	}
 	if consulCfg, ok := self["Config"]; ok {
@@ -131,10 +128,7 @@ INITCONSUL:
 		doneCh, err = p.acquireAndKeepLock(loopCtx, client, cfg.ServiceRegistration.CheckInterval, "gnmic/"+cfg.clusterName+"/prometheus-output", []byte(cfg.ServiceRegistration.id))
 		if err != nil {
 			p.logger.Warn("failed to acquire lock", "err", err)
-			select {
-			case <-ctx.Done():
-			case <-time.After(1 * time.Second):
-			}
+			_ = utils.SleepContext(ctx, time.Second)
 			goto INITCONSUL
 		}
 	}

@@ -83,6 +83,7 @@ type asciigraphOutput struct {
 
 	targetTpl *template.Template
 	store     store.Store[any]
+	cancel    context.CancelFunc
 }
 
 type series struct {
@@ -190,8 +191,9 @@ func (a *asciigraphOutput) Init(ctx context.Context, name string, cfg map[string
 	if err != nil {
 		return err
 	}
-	//
-	go a.graph(ctx)
+	runCtx, cancel := context.WithCancel(ctx)
+	a.cancel = cancel
+	go a.graph(runCtx)
 	a.logger.Info("initialized asciigraph output", slog.Any("config", a.String()))
 	return nil
 }
@@ -275,6 +277,10 @@ func (a *asciigraphOutput) WriteEvent(ctx context.Context, ev *formatters.EventM
 
 // Close //
 func (a *asciigraphOutput) Close() error {
+	if a.cancel != nil {
+		a.cancel()
+		a.cancel = nil
+	}
 	return nil
 }
 

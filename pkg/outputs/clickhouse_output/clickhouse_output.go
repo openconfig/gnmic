@@ -10,6 +10,7 @@ package clickhouse_output
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -300,9 +301,9 @@ func (o *clickhouseOutput) Init(ctx context.Context, name string, cfg map[string
 	o.cancelFn = cancel
 
 	o.wg.Add(1 + ncfg.NumWorkers)
-	go o.runBootstrapDial(runCtx)
+	go o.runBootstrapDial(runCtx, o.wg)
 	for i := 0; i < ncfg.NumWorkers; i++ {
-		go o.worker(runCtx, i)
+		go o.worker(runCtx, o.wg, i)
 	}
 
 	o.logger.Info("initialized clickhouse output", slog.Any("config", o.String()))
@@ -346,8 +347,11 @@ func tryOpenConn(cfg *config) (driver.Conn, error) {
 }
 
 // runBootstrapDial connects in the background until dialUntilReady succeeds or ctx ends.
-func (o *clickhouseOutput) runBootstrapDial(ctx context.Context) {
-	defer o.wg.Done()
+// wg is the generation's WaitGroup, passed in rather than read from o.wg: Update
+// replaces o.wg, and a goroutine that outlives the stop timeout must not
+// decrement the next generation's counter.
+func (o *clickhouseOutput) runBootstrapDial(ctx context.Context, wg *sync.WaitGroup) {
+	defer wg.Done()
 	conn, err := o.dialUntilReady(ctx)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -433,14 +437,10 @@ func wait(ctx context.Context, d time.Duration) error {
 	if d <= 0 {
 		d = time.Second
 	}
-	t := time.NewTimer(d)
-	defer t.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-t.C:
+	if outputs.SleepContext(ctx, d) {
 		return nil
 	}
+	return ctx.Err()
 }
 
 // waitLiveConn blocks until a non-nil connection is stored, ctx ends, or cfg is removed.
@@ -587,9 +587,7 @@ func (o *clickhouseOutput) Update(ctx context.Context, cfg map[string]any) error
 	if oldCancel != nil {
 		oldCancel()
 	}
-	if oldWG != nil {
-		oldWG.Wait()
-	}
+	stopped := o.waitWorkers(oldWG, stopTimeout(curr))
 
 	if swapChan {
 		o.rowSendMu.Lock()
@@ -599,11 +597,8 @@ func (o *clickhouseOutput) Update(ctx context.Context, cfg map[string]any) error
 		o.rowSendMu.Unlock()
 	}
 
-	if p := o.conn.Load(); p != nil && *p != nil {
-		_ = (*p).Close()
-	}
 	var nilConn driver.Conn
-	o.conn.Store(&nilConn)
+	o.closeConnAfter(o.conn.Swap(&nilConn), oldWG, stopped)
 
 	runCtx, cancel := context.WithCancel(o.rootCtx)
 	o.cancelFn = cancel
@@ -613,9 +608,9 @@ func (o *clickhouseOutput) Update(ctx context.Context, cfg map[string]any) error
 	}
 
 	o.wg.Add(1 + newCfg.NumWorkers)
-	go o.runBootstrapDial(runCtx)
+	go o.runBootstrapDial(runCtx, o.wg)
 	for i := 0; i < newCfg.NumWorkers; i++ {
-		go o.worker(runCtx, i)
+		go o.worker(runCtx, o.wg, i)
 	}
 
 	o.logger.Info("updated clickhouse output", slog.Any("config", o.String()))
@@ -780,8 +775,8 @@ func (o *clickhouseOutput) enqueueRows(ctx context.Context, cfg *config, ev *for
 	}
 }
 
-func (o *clickhouseOutput) worker(ctx context.Context, id int) {
-	defer o.wg.Done()
+func (o *clickhouseOutput) worker(ctx context.Context, wg *sync.WaitGroup, id int) {
+	defer wg.Done()
 	prefix := fmt.Sprintf("worker-%d", id)
 	o.logger.Info("clickhouse worker started", "worker", prefix)
 
@@ -790,11 +785,27 @@ func (o *clickhouseOutput) worker(ctx context.Context, id int) {
 	ticker := time.NewTicker(cfg.FlushTimer)
 	defer ticker.Stop()
 
+	// Once ctx ends, every remaining flush shares one deadline, so draining a
+	// full buffer is bounded by a single timeout rather than one per batch.
+	var shutdownCtx context.Context
+	var shutdownCancel context.CancelFunc
+	defer func() {
+		if shutdownCtx != nil {
+			shutdownCancel()
+		}
+	}()
 	flush := func() {
 		if len(batch) == 0 {
 			return
 		}
-		o.flushBatch(ctx, batch)
+		flushCtx := ctx
+		if ctx.Err() != nil {
+			if shutdownCtx == nil {
+				shutdownCtx, shutdownCancel = context.WithTimeout(context.Background(), flushTimeout(o.cfg.Load()))
+			}
+			flushCtx = shutdownCtx
+		}
+		o.flushBatch(flushCtx, batch)
 		batch = batch[:0]
 	}
 
@@ -853,6 +864,12 @@ func (o *clickhouseOutput) flushBatch(ctx context.Context, batch []telemetryRow)
 	if cfg == nil {
 		return
 	}
+	shutdown := ctx.Err() != nil
+	if shutdown {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.Background(), cfg.Timeout)
+		defer cancel()
+	}
 	if !o.waitLiveConn(ctx, cfg, len(batch)) {
 		return
 	}
@@ -873,10 +890,20 @@ func (o *clickhouseOutput) flushBatch(ctx context.Context, batch []telemetryRow)
 		start := time.Now()
 		for {
 			if ctx.Err() != nil {
-				if cfg.EnableMetrics {
-					chFailedRows.WithLabelValues(cfg.Name, cfg.Table, "shutdown").Add(float64(len(chunk)))
+				// A cancelled run context gets one shutdown window. A context
+				// whose deadline expired already was that window (the worker's
+				// shutdown flush): opening another would double the budget.
+				if !shutdown && errors.Is(ctx.Err(), context.Canceled) {
+					shutdown = true
+					var cancel context.CancelFunc
+					ctx, cancel = context.WithTimeout(context.Background(), cfg.Timeout)
+					defer cancel()
+				} else {
+					if cfg.EnableMetrics {
+						chFailedRows.WithLabelValues(cfg.Name, cfg.Table, "shutdown").Add(float64(len(chunk)))
+					}
+					return
 				}
-				return
 			}
 			insertCtx, cancel := context.WithTimeout(ctx, cfg.Timeout)
 			o.insertMu.Lock()
@@ -886,9 +913,23 @@ func (o *clickhouseOutput) flushBatch(ctx context.Context, batch []telemetryRow)
 			if err == nil {
 				break
 			}
+			if ctx.Err() != nil && !shutdown {
+				continue
+			}
+			if shutdown {
+				if cfg.EnableMetrics {
+					chFailedRows.WithLabelValues(cfg.Name, cfg.Table, "shutdown").Add(float64(len(chunk)))
+				}
+				return
+			}
 			o.logger.Error("clickhouse batch insert failed", "err", err)
 			o.logger.Warn("reconnecting to clickhouse after insert failure", "wait", cfg.RecoveryWaitTime)
-			time.Sleep(cfg.RecoveryWaitTime)
+			if err := wait(ctx, cfg.RecoveryWaitTime); err != nil {
+				if cfg.EnableMetrics {
+					chFailedRows.WithLabelValues(cfg.Name, cfg.Table, "shutdown").Add(float64(len(chunk)))
+				}
+				return
+			}
 			newConn, cerr := o.openConn(cfg)
 			if cerr != nil {
 				o.logger.Error("clickhouse reconnect failed", "err", cerr)
@@ -957,15 +998,65 @@ func (o *clickhouseOutput) Close() error {
 	if o.cancelFn != nil {
 		o.cancelFn()
 	}
-	if o.wg != nil {
-		o.wg.Wait()
-	}
+	stopped := o.waitWorkers(o.wg, stopTimeout(o.cfg.Load()))
 	o.closeOnce.Do(func() {
 		close(o.closeSig)
 	})
-	if p := o.conn.Load(); p != nil && *p != nil {
-		_ = (*p).Close()
-	}
+	o.closeConnAfter(o.conn.Load(), o.wg, stopped)
 	o.logger.Info("closed clickhouse output", slog.Any("config", o.String()))
 	return nil
+}
+
+// flushTimeout is the budget for a worker's shutdown flush.
+func flushTimeout(cfg *config) time.Duration {
+	if cfg != nil && cfg.Timeout > 0 {
+		return cfg.Timeout
+	}
+	return defaultTimeout
+}
+
+// stopTimeout is how long Update and Close wait for workers to stop. It must
+// cover a worker's whole shutdown flush, which is bounded by flushTimeout, plus
+// a margin for the final insert to return.
+func stopTimeout(cfg *config) time.Duration {
+	return max(defaultTimeout, flushTimeout(cfg)+time.Second)
+}
+
+// waitWorkers waits up to timeout for wg and reports whether it finished.
+func (o *clickhouseOutput) waitWorkers(wg *sync.WaitGroup, timeout time.Duration) bool {
+	if wg == nil {
+		return true
+	}
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-done:
+		return true
+	case <-timer.C:
+		o.logger.Warn("timed out waiting for clickhouse workers to stop", "timeout", timeout)
+		return false
+	}
+}
+
+// closeConnAfter closes the connection p points to. When the workers that may
+// still be inserting on it have not stopped, the close is deferred until they
+// do, so it never lands under an insert that is still running.
+func (o *clickhouseOutput) closeConnAfter(p *driver.Conn, wg *sync.WaitGroup, stopped bool) {
+	if p == nil || *p == nil {
+		return
+	}
+	conn := *p
+	if stopped || wg == nil {
+		_ = conn.Close()
+		return
+	}
+	go func() {
+		wg.Wait()
+		_ = conn.Close()
+	}()
 }

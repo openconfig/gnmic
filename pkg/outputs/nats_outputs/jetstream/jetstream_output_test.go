@@ -309,7 +309,7 @@ func Test_setDefaults(t *testing.T) {
 	}
 }
 
-func startTestJetStreamServer(t *testing.T) *server.Server {
+func startTestJetStreamServer(t testing.TB) *server.Server {
 	t.Helper()
 	ns, err := server.NewServer(&server.Options{
 		Host:      "127.0.0.1",

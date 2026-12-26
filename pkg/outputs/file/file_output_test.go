@@ -222,6 +222,9 @@ func TestFile_Predicates(t *testing.T) {
 	if !rotationChanged(&rotationConfig{MaxSize: 1}, &rotationConfig{MaxSize: 2}) {
 		t.Errorf("max size change should be changed")
 	}
+	if !rotationChanged(&rotationConfig{Compress: false}, &rotationConfig{Compress: true}) {
+		t.Errorf("compress change should be changed")
+	}
 }
 
 type blockingFile struct {

@@ -58,10 +58,11 @@ type gNMIOutput struct {
 	logger    *slog.Logger
 	targetTpl *template.Template
 	//
-	srv     *server
-	grpcSrv *grpc.Server
-	c       *cache.Cache
-	reg     *prometheus.Registry
+	srv        *server
+	grpcSrv    *grpc.Server
+	srvMetrics *grpc_prometheus.ServerMetrics
+	c          *cache.Cache
+	reg        *prometheus.Registry
 }
 
 type config struct {
@@ -91,7 +92,6 @@ func (g *gNMIOutput) Init(ctx context.Context, name string, cfg map[string]inter
 	g.logger = outputs.BindLogger(options.Logger, outputType, name)
 	g.srv = g.newServer()
 	g.reg = options.Registry
-	g.registerMetrics()
 	err = g.setDefaults()
 	if err != nil {
 		return err
@@ -106,6 +106,7 @@ func (g *gNMIOutput) Init(ctx context.Context, name string, cfg map[string]inter
 	if err != nil {
 		return err
 	}
+	g.registerMetrics()
 	g.logger.Info("started gnmi output", "config", g)
 	return nil
 }
@@ -152,8 +153,9 @@ func (g *gNMIOutput) Write(ctx context.Context, rsp proto.Message, meta outputs.
 func (g *gNMIOutput) WriteEvent(context.Context, *formatters.EventMsg) {}
 
 func (g *gNMIOutput) Close() error {
-	//g.teardown()
-	g.grpcSrv.Stop()
+	if g.grpcSrv != nil {
+		g.grpcSrv.Stop()
+	}
 	return nil
 }
 
@@ -165,9 +167,11 @@ func (g *gNMIOutput) registerMetrics() {
 		g.logger.Error("output metrics enabled but main registry is not initialized, enable main metrics under `api-server`")
 		return
 	}
-	srvMetrics := grpc_prometheus.NewServerMetrics()
-	srvMetrics.InitializeMetrics(g.grpcSrv)
-	if err := g.reg.Register(srvMetrics); err != nil {
+	if g.srvMetrics == nil {
+		g.srvMetrics = grpc_prometheus.NewServerMetrics()
+	}
+	g.srvMetrics.InitializeMetrics(g.grpcSrv)
+	if err := g.reg.Register(g.srvMetrics); err != nil {
 		g.logger.Warn("failed to register prometheus metrics", "err", err)
 	}
 }
@@ -217,6 +221,12 @@ func (g *gNMIOutput) startGRPCServer() error {
 	if err != nil {
 		return err
 	}
+	if g.cfg.EnableMetrics {
+		if g.srvMetrics == nil {
+			g.srvMetrics = grpc_prometheus.NewServerMetrics()
+		}
+		opts = append(opts, grpc.StreamInterceptor(g.srvMetrics.StreamServerInterceptor()))
+	}
 	g.grpcSrv = grpc.NewServer(opts...)
 	gnmi.RegisterGNMIServer(g.grpcSrv, g.srv)
 	go g.grpcSrv.Serve(l)
@@ -225,9 +235,6 @@ func (g *gNMIOutput) startGRPCServer() error {
 
 func (g *gNMIOutput) serverOpts() ([]grpc.ServerOption, error) {
 	opts := make([]grpc.ServerOption, 0)
-	if g.cfg.EnableMetrics {
-		opts = append(opts, grpc.StreamInterceptor(grpc_prometheus.StreamServerInterceptor))
-	}
 	if g.cfg.TLS == nil {
 		return opts, nil
 	}
