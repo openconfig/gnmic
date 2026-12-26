@@ -29,7 +29,7 @@ import (
 	"github.com/zestor-dev/zestor/store/gomap"
 )
 
-func newTestServer(t *testing.T) *Server {
+func newTestServer(t testing.TB) *Server {
 	t.Helper()
 	ctx := context.Background()
 	cfg := gomap.NewMemStore(zstore.StoreOptions[any]{})

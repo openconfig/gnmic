@@ -278,6 +278,12 @@ Rules are not evaluated in a defined order. Avoid overlapping `id` and `type` pa
 
 For subscribe-mode tunnel server usage (non-collector), see [Tunnel Server](../tunnel_server.md).
 
+## Store Watch Buffer
+
+The collector's components follow the config and state stores through watches. Each watch buffers up to 1024 pending changes by default. A component that falls further behind, for example during an apply or a loader update that changes more objects at once, re-reads the store and reconciles. The same applies to `/api/v1/sse/{kind}` clients, whose stream is closed so they reconnect.
+
+Set the `GNMIC_STORE_WATCH_BUFFER_SIZE` environment variable to change the buffer size. Larger values reduce reconciliations during large changes at the cost of memory.
+
 ## Complete Example
 
 ```yaml

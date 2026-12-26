@@ -150,7 +150,9 @@ func (s *Server) handleConfigOutputsDelete(w http.ResponseWriter, r *http.Reques
 	id := vars["id"]
 	s.applyLock.RLock()
 	defer s.applyLock.RUnlock()
-	err := s.outputsManager.DeleteOutput(id)
+	// The outputs manager stops the output when it sees the delete. Stopping
+	// it from here could close it in the middle of an update.
+	_, _, err := s.store.Config.Delete(r.Context(), "outputs", id)
 	if err != nil {
 		w.WriteHeader(http.StatusInternalServerError)
 		json.NewEncoder(w).Encode(APIErrors{Errors: []string{err.Error()}})

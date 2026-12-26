@@ -387,7 +387,7 @@ func (ts *tunnelServer) watchTunnelTargetMatches(ctx context.Context, ch <-chan 
 					ts.logger.Info("tunnel-target-matches watcher stopped")
 					return
 				}
-				ts.logger.Error("tunnel-target-matches watch ended, restarting", "error", watchEventErr(ev, ok))
+				ts.logger.Warn("tunnel-target-matches watch ended, restarting", "error", watchEventErr(ev, ok))
 				var err error
 				ch, err = ts.store.Watch(ctx, "tunnel-target-matches", collstore.WatchBufferOption())
 				if err != nil {

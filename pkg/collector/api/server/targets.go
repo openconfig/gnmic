@@ -222,8 +222,12 @@ func (s *Server) handleConfigTargetsSubscriptionsPatch(w http.ResponseWriter, r 
 			if !ok {
 				return nil, fmt.Errorf("malformed target config")
 			}
-			tc.Subscriptions = subs
-			return tc, nil
+			// v is the stored value, shared with readers and watchers:
+			// edit a copy. Mutating v in place would also make the store
+			// see no change and publish no event.
+			cp := *tc
+			cp.Subscriptions = subs
+			return &cp, nil
 		})
 	if err != nil {
 		if errors.Is(err, store.ErrKeyNotFound) {
@@ -290,8 +294,12 @@ func (s *Server) handleConfigTargetsOutputsPatch(w http.ResponseWriter, r *http.
 			if !ok {
 				return nil, fmt.Errorf("malformed target config")
 			}
-			tc.Outputs = outs
-			return tc, nil
+			// v is the stored value, shared with readers and watchers:
+			// edit a copy. Mutating v in place would also make the store
+			// see no change and publish no event.
+			cp := *tc
+			cp.Outputs = outs
+			return &cp, nil
 		})
 	if err != nil {
 		if errors.Is(err, store.ErrKeyNotFound) {

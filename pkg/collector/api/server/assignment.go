@@ -1,6 +1,7 @@
 package apiserver
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -88,8 +89,11 @@ func (s *Server) handleAssignmentPost(w http.ResponseWriter, r *http.Request) {
 	s.applyLock.RLock()
 	defer s.applyLock.RUnlock()
 
+	// The store honors ctx, so a client that disconnects mid-loop would
+	// leave the batch half applied. Finish it regardless.
+	ctx := context.WithoutCancel(r.Context())
 	for _, assignment := range cfg.Assignments {
-		_, err := s.store.Config.Set(r.Context(), "assignments", assignment.Target, assignment)
+		_, err := s.store.Config.Set(ctx, "assignments", assignment.Target, assignment)
 		if err != nil {
 			w.WriteHeader(http.StatusInternalServerError)
 			json.NewEncoder(w).Encode(APIErrors{Errors: []string{err.Error()}})
@@ -98,7 +102,7 @@ func (s *Server) handleAssignmentPost(w http.ResponseWriter, r *http.Request) {
 	}
 
 	for _, unassignment := range cfg.Unassignments {
-		_, _, err = s.store.Config.Delete(r.Context(), "assignments", unassignment)
+		_, _, err = s.store.Config.Delete(ctx, "assignments", unassignment)
 		if err != nil {
 			w.WriteHeader(http.StatusInternalServerError)
 			json.NewEncoder(w).Encode(APIErrors{Errors: []string{err.Error()}})

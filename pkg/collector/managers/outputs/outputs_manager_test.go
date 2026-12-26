@@ -2,6 +2,7 @@ package outputs_manager
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"sync"
 	"sync/atomic"
@@ -30,6 +31,26 @@ type mockOutput struct {
 	writeCount  int
 	eventCount  int
 	closed      bool
+	updateErr   error
+	closeErr    error
+}
+
+func (m *mockOutput) inits() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.initCount
+}
+
+func (m *mockOutput) updates() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.updateCount
+}
+
+func (m *mockOutput) isClosed() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.closed
 }
 
 func (m *mockOutput) eventCountSnapshot() int {
@@ -43,6 +64,8 @@ func (m *mockOutput) Init(_ context.Context, name string, _ map[string]any, opts
 	for _, opt := range opts {
 		_ = opt(o)
 	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	m.name = name
 	m.clusterName = o.ClusterName
 	m.initCount++
@@ -52,6 +75,11 @@ func (m *mockOutput) Init(_ context.Context, name string, _ map[string]any, opts
 func (m *mockOutput) Validate(map[string]any) error { return nil }
 
 func (m *mockOutput) Update(_ context.Context, _ map[string]any) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.updateErr != nil {
+		return m.updateErr
+	}
 	m.updateCount++
 	return nil
 }
@@ -73,13 +101,16 @@ func (m *mockOutput) WriteEvent(context.Context, *formatters.EventMsg) {
 func (m *mockOutput) Close() error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.closeErr != nil {
+		return m.closeErr
+	}
 	m.closed = true
 	return nil
 }
 
 func (m *mockOutput) String() string { return m.name }
 
-func newOutputsTestManager(t *testing.T) (*OutputsManager, *collstore.Store, chan *pipeline.Msg, context.CancelFunc) {
+func newOutputsTestManager(t testing.TB) (*OutputsManager, *collstore.Store, chan *pipeline.Msg, context.CancelFunc) {
 	t.Helper()
 	cfgStore := gomap.NewMemStore[any](store.StoreOptions[any]{})
 	st := collstore.NewStore(cfgStore)
@@ -131,8 +162,8 @@ func TestOutputsManager_createAndDeleteViaStore(t *testing.T) {
 	mo.RLock()
 	impl := mo.Impl.(*mockOutput)
 	mo.RUnlock()
-	if impl.initCount != 1 {
-		t.Fatalf("initCount = %d, want 1", impl.initCount)
+	if impl.inits() != 1 {
+		t.Fatalf("initCount = %d, want 1", impl.inits())
 	}
 
 	if _, _, err := st.Config.Delete(context.Background(), "outputs", "out1"); err != nil {
@@ -144,12 +175,12 @@ func TestOutputsManager_createAndDeleteViaStore(t *testing.T) {
 		mgr.mu.RLock()
 		_, ok := mgr.outputs["out1"]
 		mgr.mu.RUnlock()
-		if !ok && impl.closed {
+		if !ok && impl.isClosed() {
 			return
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	if !impl.closed {
+	if !impl.isClosed() {
 		t.Fatal("expected output to be closed on delete")
 	}
 	mgr.mu.RLock()
@@ -190,9 +221,153 @@ func TestOutputsManager_updateExistingOutput(t *testing.T) {
 	mgr.mu.RLock()
 	impl := mgr.outputs["out1"].Impl.(*mockOutput)
 	mgr.mu.RUnlock()
-	if impl.updateCount != 1 {
-		t.Fatalf("updateCount = %d, want 1", impl.updateCount)
+	if impl.updates() != 1 {
+		t.Fatalf("updateCount = %d, want 1", impl.updates())
 	}
+}
+
+func TestOutputsManager_createExistingOutputUpdates(t *testing.T) {
+	mgr, _, _, cancel := newOutputsTestManager(t)
+	defer cancel()
+
+	mgr.createOutput("out1", map[string]any{"type": "mock"})
+	waitForOutputState(t, mgr, "out1", collstore.StateRunning)
+
+	mgr.mu.RLock()
+	first := mgr.outputs["out1"].Impl.(*mockOutput)
+	mgr.mu.RUnlock()
+
+	mgr.createOutput("out1", map[string]any{"type": "mock", "endpoint": "x"})
+
+	mgr.mu.RLock()
+	got := mgr.outputs["out1"].Impl.(*mockOutput)
+	mgr.mu.RUnlock()
+	if got != first {
+		t.Fatal("create replaced a running output")
+	}
+	if first.isClosed() {
+		t.Fatal("running output was closed")
+	}
+	if first.inits() != 1 {
+		t.Fatalf("initCount = %d, want 1", first.inits())
+	}
+	if first.updates() != 1 {
+		t.Fatalf("updateCount = %d, want 1", first.updates())
+	}
+}
+
+type blockingInitOutput struct {
+	mockOutput
+	started chan struct{}
+	unblock chan struct{}
+}
+
+func (m *blockingInitOutput) Init(ctx context.Context, name string, cfg map[string]any, opts ...outputs.Option) error {
+	select {
+	case <-m.started:
+	default:
+		close(m.started)
+	}
+	<-m.unblock
+	return m.mockOutput.Init(ctx, name, cfg, opts...)
+}
+
+func TestOutputsManager_watchOverflowReconcilesRunningOutputs(t *testing.T) {
+	t.Setenv(collstore.WatchBufferSizeEnv, "8")
+
+	mgr, st, _, cancel := newOutputsTestManager(t)
+	defer cancel()
+
+	created := make([]*mockOutput, 0)
+	var createdMu sync.Mutex
+	blocker := &blockingInitOutput{
+		started: make(chan struct{}),
+		unblock: make(chan struct{}),
+	}
+	mgr.OutputsFactory = map[string]outputs.Initializer{
+		"mock": func() outputs.Output {
+			m := &mockOutput{}
+			createdMu.Lock()
+			created = append(created, m)
+			createdMu.Unlock()
+			return m
+		},
+		"block": func() outputs.Output { return blocker },
+	}
+
+	var wg sync.WaitGroup
+	if err := mgr.Start(nil, &wg); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	if _, err := st.Config.Set(context.Background(), "outputs", "keep", map[string]any{"type": "mock"}); err != nil {
+		t.Fatalf("set keep: %v", err)
+	}
+	if _, err := st.Config.Set(context.Background(), "outputs", "gone", map[string]any{"type": "mock"}); err != nil {
+		t.Fatalf("set gone: %v", err)
+	}
+	waitForOutputState(t, mgr, "keep", collstore.StateRunning)
+	waitForOutputState(t, mgr, "gone", collstore.StateRunning)
+
+	mgr.mu.RLock()
+	keep := mgr.outputs["keep"].Impl.(*mockOutput)
+	gone := mgr.outputs["gone"].Impl.(*mockOutput)
+	mgr.mu.RUnlock()
+
+	if _, err := st.Config.Set(context.Background(), "outputs", "blocker", map[string]any{"type": "block"}); err != nil {
+		t.Fatalf("set blocker: %v", err)
+	}
+	select {
+	case <-blocker.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("blocker output did not start initializing")
+	}
+
+	if _, err := st.Config.Set(context.Background(), "outputs", "keep", map[string]any{"type": "mock", "endpoint": "updated"}); err != nil {
+		t.Fatalf("update keep: %v", err)
+	}
+	if _, _, err := st.Config.Delete(context.Background(), "outputs", "gone"); err != nil {
+		t.Fatalf("delete gone: %v", err)
+	}
+	if _, err := st.Config.Set(context.Background(), "outputs", "new", map[string]any{"type": "mock"}); err != nil {
+		t.Fatalf("set new: %v", err)
+	}
+	for i := 0; i < 20; i++ {
+		if _, err := st.Config.Set(context.Background(), "outputs", "keep", map[string]any{"type": "mock", "n": i}); err != nil {
+			t.Fatalf("flood keep: %v", err)
+		}
+	}
+
+	close(blocker.unblock)
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		mgr.mu.RLock()
+		keepMO, keepOK := mgr.outputs["keep"]
+		_, goneOK := mgr.outputs["gone"]
+		_, newOK := mgr.outputs["new"]
+		mgr.mu.RUnlock()
+		if keepOK && !goneOK && newOK && !keep.isClosed() && gone.isClosed() && keepMO.Impl == keep && keep.updates() > 0 {
+			createdMu.Lock()
+			n := len(created)
+			createdMu.Unlock()
+			if n != 3 { // keep, gone, new
+				t.Fatalf("created outputs = %d, want 3", n)
+			}
+			if keep.inits() != 1 {
+				t.Fatalf("keep initCount = %d, want 1", keep.inits())
+			}
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	mgr.mu.RLock()
+	_, keepOK := mgr.outputs["keep"]
+	_, goneOK := mgr.outputs["gone"]
+	_, newOK := mgr.outputs["new"]
+	mgr.mu.RUnlock()
+	t.Fatalf("overflow recovery incomplete: keep=%v gone=%v new=%v keepClosed=%v goneClosed=%v updates=%d",
+		keepOK, goneOK, newOK, keep.isClosed(), gone.isClosed(), keep.updates())
 }
 
 func TestOutputsManager_clusterNameFromStore(t *testing.T) {
@@ -501,4 +676,154 @@ func TestWriteToCache(t *testing.T) {
 	if len(cc.msgs) != 2 {
 		t.Fatalf("expected no cache write without a target, got %d", len(cc.msgs))
 	}
+}
+
+func runningOutput(t *testing.T, mgr *OutputsManager, name string) *mockOutput {
+	t.Helper()
+	mgr.mu.RLock()
+	defer mgr.mu.RUnlock()
+	mo, ok := mgr.outputs[name]
+	if !ok {
+		t.Fatalf("output %q is not running", name)
+	}
+	return mo.Impl.(*mockOutput)
+}
+
+// Reconcile reports every configured output. One already running with the
+// same config must not be updated, or every overflow restarts every output.
+func TestOutputsManager_createSameConfigSkipsUpdate(t *testing.T) {
+	mgr, _, _, cancel := newOutputsTestManager(t)
+	defer cancel()
+
+	mgr.createOutput("out1", map[string]any{"type": "mock", "topic": "t"})
+	mgr.createOutput("out1", map[string]any{"type": "mock", "topic": "t"})
+
+	impl := runningOutput(t, mgr, "out1")
+	if impl.inits() != 1 || impl.updates() != 0 {
+		t.Fatalf("inits=%d updates=%d, want 1 and 0", impl.inits(), impl.updates())
+	}
+}
+
+// An implementation cannot take another type's config: a type change must
+// replace the output instead of calling Update on the old one.
+func TestOutputsManager_typeChangeRecreatesOutput(t *testing.T) {
+	mgr, _, _, cancel := newOutputsTestManager(t)
+	defer cancel()
+	mgr.OutputsFactory["other"] = func() outputs.Output { return &mockOutput{} }
+
+	mgr.createOutput("out1", map[string]any{"type": "mock"})
+	old := runningOutput(t, mgr, "out1")
+
+	mgr.createOutput("out1", map[string]any{"type": "other"})
+
+	if !old.isClosed() || old.updates() != 0 {
+		t.Fatalf("old output closed=%v updates=%d, want closed and never updated", old.isClosed(), old.updates())
+	}
+	if runningOutput(t, mgr, "out1") == old {
+		t.Fatal("type change kept the old implementation")
+	}
+	waitForOutputState(t, mgr, "out1", collstore.StateRunning)
+}
+
+// A failed Update leaves the output running on its previous config: it must stay
+// running, with the reason visible, and the reason must go away once the output
+// matches its stored config again.
+func TestOutputsManager_updateFailureKeepsRunning(t *testing.T) {
+	good := map[string]any{"type": "mock", "v": 1}
+	for name, recovered := range map[string]map[string]any{
+		"previous config restored": {"type": "mock", "v": 1},
+		"new valid config":         {"type": "mock", "v": 3},
+	} {
+		t.Run(name, func(t *testing.T) {
+			mgr, _, _, cancel := newOutputsTestManager(t)
+			defer cancel()
+			mgr.createOutput("out1", good)
+			impl := runningOutput(t, mgr, "out1")
+			setUpdateErr := func(err error) {
+				impl.mu.Lock()
+				defer impl.mu.Unlock()
+				impl.updateErr = err
+			}
+			check := func(step string, wantReason bool) {
+				t.Helper()
+				if runningOutput(t, mgr, "out1") != impl {
+					t.Fatalf("%s: output was replaced", step)
+				}
+				st := mgr.GetOutputState("out1")
+				if st.State != collstore.StateRunning || (st.FailedReason != "") != wantReason {
+					t.Errorf("%s: state %q reason %q, want running with reason: %v", step, st.State, st.FailedReason, wantReason)
+				}
+				before := impl.eventCountSnapshot()
+				mgr.write(&pipeline.Msg{Events: []*formatters.EventMsg{{Name: "e"}}})
+				if got := impl.eventCountSnapshot(); got != before+1 {
+					t.Errorf("%s: output received %d events, want 1", step, got-before)
+				}
+			}
+
+			setUpdateErr(errors.New("rejected"))
+			mgr.updateOutput("out1", map[string]any{"type": "mock", "v": 2})
+			check("after the failed update", true)
+			setUpdateErr(nil)
+			mgr.updateOutput("out1", recovered)
+			check("after recovery", false)
+		})
+	}
+}
+
+// An update must not hide that an output failed to close.
+func TestOutputsManager_restoredConfigKeepsCloseFailure(t *testing.T) {
+	mgr, _, _, cancel := newOutputsTestManager(t)
+	defer cancel()
+	cfg := map[string]any{"type": "mock"}
+	mgr.createOutput("out1", cfg)
+	impl := runningOutput(t, mgr, "out1")
+	impl.mu.Lock()
+	impl.closeErr = errors.New("close failed")
+	impl.mu.Unlock()
+	if err := mgr.DeleteOutput("out1"); err == nil {
+		t.Fatal("no error from a failed close")
+	}
+	mgr.updateOutput("out1", cfg)
+	if st := mgr.GetOutputState("out1"); st == nil || st.State != collstore.StateFailed {
+		t.Fatalf("state = %+v, want failed", st)
+	}
+}
+
+// An output reconcile cannot stop is still running, so its state must stay
+// visible instead of being deleted.
+func TestOutputsManager_reconcileStopFailureKeepsState(t *testing.T) {
+	mgr, _, _, cancel := newOutputsTestManager(t)
+	defer cancel()
+
+	mgr.createOutput("stuck", map[string]any{"type": "mock"})
+	impl := runningOutput(t, mgr, "stuck")
+	impl.mu.Lock()
+	impl.closeErr = errors.New("close failed")
+	impl.mu.Unlock()
+
+	mgr.reconcileOutputs() // "stuck" is not in the store
+
+	runningOutput(t, mgr, "stuck")
+	waitForOutputState(t, mgr, "stuck", collstore.StateFailed)
+}
+
+// An output that failed to start is never in mgr.outputs. If it is deleted
+// while the watch is down, reconcile must still drop its state.
+func TestOutputsManager_reconcileDropsStaleFailedState(t *testing.T) {
+	mgr, st, _, cancel := newOutputsTestManager(t)
+	defer cancel()
+
+	mgr.createOutput("bad", map[string]any{"type": "unknown"})
+	waitForOutputState(t, mgr, "bad", collstore.StateFailed)
+	if _, err := st.Config.Set(context.Background(), "outputs", "kept-bad", map[string]any{"type": "unknown"}); err != nil {
+		t.Fatal(err)
+	}
+	mgr.createOutput("kept-bad", map[string]any{"type": "unknown"})
+
+	mgr.reconcileOutputs() // "bad" is not in the store, "kept-bad" is
+
+	if st := mgr.GetOutputState("bad"); st != nil {
+		t.Fatalf("state of deleted output left behind: %+v", st)
+	}
+	waitForOutputState(t, mgr, "kept-bad", collstore.StateFailed)
 }

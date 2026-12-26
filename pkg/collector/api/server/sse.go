@@ -1,6 +1,7 @@
 package apiserver
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -117,18 +118,41 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 			flusher.Flush()
 		case ev, ok := <-configCh:
 			if !ok || ev.EventType == store.EventTypeError {
-				configCh = nil
-				continue
+				s.endSSEStream(ctx, w, flusher, "config", ev, ok)
+				return
 			}
 			s.sendSSEEvent(w, flusher, "config", ev)
 		case ev, ok := <-stateCh:
 			if !ok || ev.EventType == store.EventTypeError {
-				stateCh = nil
-				continue
+				s.endSSEStream(ctx, w, flusher, "state", ev, ok)
+				return
 			}
 			s.sendSSEEvent(w, flusher, "state", ev)
 		}
 	}
+}
+
+// endSSEStream reports why a store watch ended and lets the handler close the
+// stream. A watch ends on overflow (the client fell behind and events were
+// lost) or when the store closes. Keeping the stream open would leave the
+// client connected but receiving nothing, with no way to tell; closing it
+// makes the client reconnect and receive a fresh replay.
+func (s *Server) endSSEStream(ctx context.Context, w http.ResponseWriter, flusher http.Flusher, storeName string, ev *store.Event[any], ok bool) {
+	if ctx.Err() != nil {
+		return
+	}
+	reason := "watch closed"
+	if ok && ev != nil && ev.Err != nil {
+		reason = ev.Err.Error()
+	}
+	s.logger.Warn("SSE store watch ended, closing stream", "store", storeName, "reason", reason)
+	data, _ := json.Marshal(map[string]any{
+		"timestamp": time.Now(),
+		"store":     storeName,
+		"error":     reason,
+	})
+	fmt.Fprintf(w, "event: error\ndata: %s\n\n", data)
+	flusher.Flush()
 }
 
 func (s *Server) sendSSEEvent(w http.ResponseWriter, flusher http.Flusher, storeName string, ev *store.Event[any]) {

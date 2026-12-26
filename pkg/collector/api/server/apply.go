@@ -129,15 +129,32 @@ type configChange struct {
 	before, after any
 }
 
+var errChangedConcurrently = errors.New("configuration changed concurrently")
+
 func (c configChange) write(ctx context.Context, store zstore.ReadWriter[any]) error {
 	// Discovery can change a target outside the HTTP API. Check both the
 	// forward and rollback paths before replacing a newer value.
+	if c.before != nil && c.after != nil {
+		// Compare and set under the store's lock.
+		_, err := store.SetFn(ctx, c.kind, c.name, func(current any) (any, error) {
+			if !reflect.DeepEqual(current, c.before) {
+				return nil, errChangedConcurrently
+			}
+			return c.after, nil
+		})
+		if errors.Is(err, zstore.ErrKeyNotFound) {
+			return errChangedConcurrently
+		}
+		return err
+	}
+	// The store has no conditional create or delete, so a change landing
+	// between this check and the write goes undetected.
 	current, exists, err := store.Get(ctx, c.kind, c.name)
 	if err != nil {
 		return err
 	}
 	if exists != (c.before != nil) || !reflect.DeepEqual(current, c.before) {
-		return errors.New("configuration changed concurrently")
+		return errChangedConcurrently
 	}
 	if c.after == nil {
 		_, _, err = store.Delete(ctx, c.kind, c.name)
