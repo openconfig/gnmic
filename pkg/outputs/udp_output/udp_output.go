@@ -32,9 +32,8 @@ import (
 )
 
 const (
-	defaultRetryTimer   = 2 * time.Second
-	defaultWriteTimeout = time.Second
-	outputType          = "udp"
+	defaultRetryTimer = 2 * time.Second
+	outputType        = "udp"
 )
 
 func init() {
@@ -63,7 +62,7 @@ type dynConfig struct {
 	targetTpl *template.Template
 	evps      []formatters.EventProcessor
 	mo        *formatters.MarshalOptions
-	limiter   *time.Ticker
+	limiter   *outputs.TickLimiter
 }
 
 type Config struct {
@@ -141,7 +140,7 @@ func (u *udpSock) Init(ctx context.Context, name string, cfg map[string]interfac
 	}
 
 	if newCfg.Rate > 0 {
-		dc.limiter = time.NewTicker(newCfg.Rate)
+		dc.limiter = outputs.NewTickLimiter(newCfg.Rate)
 	}
 
 	dc.mo = &formatters.MarshalOptions{
@@ -228,25 +227,20 @@ func (u *udpSock) Update(_ context.Context, cfg map[string]any) error {
 		dc.evps = prevDC.evps
 	}
 
-	// handle rate limiter changes
+	// handle rate limiter changes. Publish the new limiter before stopping the
+	// old one so a worker blocked in Wait can observe the replacement.
+	var stopLimiter *outputs.TickLimiter
 	if newCfg.Rate > 0 {
 		if currCfg.Rate != newCfg.Rate {
-			// rate changed, stop old limiter and create new one
-			if prevDC != nil && prevDC.limiter != nil {
-				prevDC.limiter.Stop()
-			}
-			dc.limiter = time.NewTicker(newCfg.Rate)
-		} else {
-			// rate unchanged, copy old limiter
 			if prevDC != nil {
-				dc.limiter = prevDC.limiter
+				stopLimiter = prevDC.limiter
 			}
+			dc.limiter = outputs.NewTickLimiter(newCfg.Rate)
+		} else if prevDC != nil {
+			dc.limiter = prevDC.limiter
 		}
-	} else {
-		// no rate limiting, stop old limiter if any
-		if prevDC != nil && prevDC.limiter != nil {
-			prevDC.limiter.Stop()
-		}
+	} else if prevDC != nil {
+		stopLimiter = prevDC.limiter
 		dc.limiter = nil
 	}
 
@@ -271,6 +265,9 @@ func (u *udpSock) Update(_ context.Context, cfg map[string]any) error {
 	// store new configs
 	u.dynCfg.Store(dc)
 	u.cfg.Store(newCfg)
+	if stopLimiter != nil {
+		stopLimiter.Stop()
+	}
 
 	if swapChannel || restartWorker {
 		var newChan chan []byte
@@ -397,16 +394,7 @@ func (u *udpSock) enqueue(ctx context.Context, buffer chan<- []byte, payload []b
 	case <-ctx.Done():
 		return
 	case buffer <- payload:
-		return
 	default:
-	}
-	timer := time.NewTimer(defaultWriteTimeout)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return
-	case buffer <- payload:
-	case <-timer.C:
 		u.logger.Warn("dropping UDP message because output buffer is full")
 	}
 }
@@ -458,7 +446,7 @@ DIAL:
 	udpAddr, err := net.ResolveUDPAddr("udp", cfg.Address)
 	if err != nil {
 		u.logger.Error("failed to resolve UDP address", "err", err)
-		if !sleepContext(ctx, cfg.RetryInterval) {
+		if !outputs.SleepContext(ctx, cfg.RetryInterval) {
 			return
 		}
 		goto DIAL
@@ -467,7 +455,7 @@ DIAL:
 	conn, err := net.DialUDP("udp", nil, udpAddr)
 	if err != nil {
 		u.logger.Error("failed to dial UDP", "err", err)
-		if !sleepContext(ctx, cfg.RetryInterval) {
+		if !outputs.SleepContext(ctx, cfg.RetryInterval) {
 			return
 		}
 		goto DIAL
@@ -491,19 +479,15 @@ DIAL:
 				return
 			}
 
-			if dc := u.dynCfg.Load(); dc != nil && dc.limiter != nil {
-				select {
-				case <-ctx.Done():
-					return
-				case <-dc.limiter.C:
-				}
+			if !u.waitRate(ctx) {
+				return
 			}
 
 			_, err = conn.Write(b)
 			if err != nil {
 				u.logger.Error("failed sending UDP bytes", "err", err)
 				conn.Close()
-				if !sleepContext(ctx, cfg.RetryInterval) {
+				if !outputs.SleepContext(ctx, cfg.RetryInterval) {
 					return
 				}
 				goto DIAL
@@ -512,14 +496,19 @@ DIAL:
 	}
 }
 
-func sleepContext(ctx context.Context, d time.Duration) bool {
-	timer := time.NewTimer(d)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return false
-	case <-timer.C:
-		return true
+func (u *udpSock) waitRate(ctx context.Context) bool {
+	for {
+		dc := u.dynCfg.Load()
+		if dc == nil || dc.limiter == nil {
+			return ctx.Err() == nil
+		}
+		limiter := dc.limiter
+		if !limiter.Wait(ctx) {
+			return false
+		}
+		if next := u.dynCfg.Load(); next != nil && next.limiter == limiter {
+			return true
+		}
 	}
 }
 

@@ -40,6 +40,9 @@ func (i *influxDBOutput) initCache(ctx context.Context, name string) error {
 }
 
 func (i *influxDBOutput) stopCache() {
+	if i.cache() != nil {
+		i.readCache(context.Background())
+	}
 	i.cacheMu.Lock()
 	ticker := i.cacheTicker
 	done := i.done

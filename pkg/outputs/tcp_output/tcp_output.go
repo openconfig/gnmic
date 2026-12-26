@@ -34,10 +34,11 @@ import (
 )
 
 const (
-	defaultRetryTimer = 2 * time.Second
-	defaultNumWorkers = 1
-	defaultMaxRetries = 3
-	outputType        = "tcp"
+	defaultRetryTimer   = 2 * time.Second
+	defaultWriteTimeout = 10 * time.Second
+	defaultNumWorkers   = 1
+	defaultMaxRetries   = 3
+	outputType          = "tcp"
 )
 
 func init() {
@@ -68,7 +69,7 @@ type dynConfig struct {
 	evps      []formatters.EventProcessor
 	mo        *formatters.MarshalOptions
 	delimiter []byte
-	limiter   *time.Ticker
+	limiter   *outputs.TickLimiter
 }
 
 type config struct {
@@ -83,6 +84,7 @@ type config struct {
 	Delimiter          string        `mapstructure:"delimiter,omitempty"`
 	KeepAlive          time.Duration `mapstructure:"keep-alive,omitempty"`
 	RetryInterval      time.Duration `mapstructure:"retry-interval,omitempty"`
+	WriteTimeout       time.Duration `mapstructure:"write-timeout,omitempty"`
 	MaxRetries         int           `mapstructure:"max-retries,omitempty"`
 	NumWorkers         int           `mapstructure:"num-workers,omitempty"`
 	EnableMetrics      bool          `mapstructure:"enable-metrics,omitempty"`
@@ -170,7 +172,7 @@ func (t *tcpOutput) Init(ctx context.Context, name string, cfg map[string]interf
 	ch := make(chan []byte, newCfg.BufferSize)
 	t.buffer.Store(&ch)
 	if newCfg.Rate > 0 {
-		dc.limiter = time.NewTicker(newCfg.Rate)
+		dc.limiter = outputs.NewTickLimiter(newCfg.Rate)
 	}
 	if len(newCfg.Delimiter) > 0 {
 		dc.delimiter = []byte(newCfg.Delimiter)
@@ -190,6 +192,9 @@ func (t *tcpOutput) Init(ctx context.Context, name string, cfg map[string]interf
 func setDefaultsFor(cfg *config) {
 	if cfg.RetryInterval == 0 {
 		cfg.RetryInterval = defaultRetryTimer
+	}
+	if cfg.WriteTimeout <= 0 {
+		cfg.WriteTimeout = defaultWriteTimeout
 	}
 	if cfg.NumWorkers < 1 {
 		cfg.NumWorkers = defaultNumWorkers
@@ -253,18 +258,18 @@ func (t *tcpOutput) Update(_ context.Context, cfg map[string]any) error {
 		dc.evps = prevDC.evps
 	}
 	dc.delimiter = []byte(newCfg.Delimiter)
+	var stopLimiter *outputs.TickLimiter
 	if newCfg.Rate > 0 {
-		// if rate changed
 		if currCfg.Rate != newCfg.Rate {
-			if prevDC != nil && prevDC.limiter != nil {
-				prevDC.limiter.Stop()
+			if prevDC != nil {
+				stopLimiter = prevDC.limiter
 			}
-			dc.limiter = time.NewTicker(newCfg.Rate)
-		} else {
+			dc.limiter = outputs.NewTickLimiter(newCfg.Rate)
+		} else if prevDC != nil {
 			dc.limiter = prevDC.limiter
 		}
-	} else if prevDC != nil && prevDC.limiter != nil { // stop old limiter if any
-		prevDC.limiter.Stop()
+	} else if prevDC != nil {
+		stopLimiter = prevDC.limiter
 	}
 	dc.mo = &formatters.MarshalOptions{
 		Format:           newCfg.Format,
@@ -285,6 +290,9 @@ func (t *tcpOutput) Update(_ context.Context, cfg map[string]any) error {
 	}
 	t.dynCfg.Store(dc)
 	t.cfg.Store(newCfg)
+	if stopLimiter != nil {
+		stopLimiter.Stop()
+	}
 	if swapChannel || restartWorkers {
 		// only reassign wg/cancelFn when actually restarting workers,
 		// and pass the new wg into the new goroutines so each Done()
@@ -434,14 +442,22 @@ func tcpDialContext(ctx context.Context, address string) (net.Conn, error) {
 }
 
 func waitTCPRetry(ctx context.Context, interval time.Duration) bool {
-	timer := time.NewTimer(interval)
-	defer timer.Stop()
+	return outputs.SleepContext(ctx, interval)
+}
 
-	select {
-	case <-ctx.Done():
-		return false
-	case <-timer.C:
-		return true
+func (t *tcpOutput) waitRate(ctx context.Context) bool {
+	for {
+		dc := t.dynCfg.Load()
+		if dc == nil || dc.limiter == nil {
+			return ctx.Err() == nil
+		}
+		limiter := dc.limiter
+		if !limiter.Wait(ctx) {
+			return false
+		}
+		if next := t.dynCfg.Load(); next != nil && next.limiter == limiter {
+			return true
+		}
 	}
 }
 
@@ -463,16 +479,23 @@ func writeTCPPayload(w io.Writer, payload []byte) error {
 
 func writeTCPConn(ctx context.Context, conn net.Conn, payload []byte, timeout time.Duration) error {
 	if timeout <= 0 {
-		timeout = defaultRetryTimer
+		timeout = defaultWriteTimeout
 	}
 	deadline := time.Now().Add(timeout)
 	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
 		deadline = d
 	}
 	_ = conn.SetWriteDeadline(deadline)
-	if ctx.Err() != nil {
-		_ = conn.SetWriteDeadline(time.Now())
-	}
+
+	done := make(chan struct{})
+	defer close(done)
+	go func() {
+		select {
+		case <-ctx.Done():
+			_ = conn.Close()
+		case <-done:
+		}
+	}()
 	return writeTCPPayload(conn, payload)
 }
 
@@ -584,12 +607,8 @@ func (t *tcpOutput) startWithDialer(
 				return
 			case b := <-buffer:
 				dc := t.dynCfg.Load()
-				if dc.limiter != nil {
-					select {
-					case <-ctx.Done():
-						return
-					case <-dc.limiter.C:
-					}
+				if !t.waitRate(ctx) {
+					return
 				}
 
 				pending = make(
@@ -603,7 +622,7 @@ func (t *tcpOutput) startWithDialer(
 			}
 		}
 
-		if err := writeTCPConn(ctx, conn, pending, cfg.RetryInterval); err != nil {
+		if err := writeTCPConn(ctx, conn, pending, cfg.WriteTimeout); err != nil {
 			t.logger.Error(
 				"failed sending tcp bytes",
 				"worker",

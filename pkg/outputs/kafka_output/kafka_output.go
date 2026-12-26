@@ -617,7 +617,7 @@ CRPROD:
 	producer, err = sarama.NewAsyncProducer(strings.Split(cfg.Address, ","), kafkaCfg)
 	if err != nil {
 		k.logger.Error("failed to create kafka producer", "worker", workerLogPrefix, "err", err)
-		if !sleepContext(ctx, cfg.RecoveryWaitTime) {
+		if !outputs.SleepContext(ctx, cfg.RecoveryWaitTime) {
 			return
 		}
 		goto CRPROD
@@ -736,7 +736,7 @@ CRPROD:
 	producer, err = sarama.NewSyncProducer(strings.Split(cfg.Address, ","), kafkaCfg)
 	if err != nil {
 		k.logger.Error("failed to create kafka producer", "worker", workerLogPrefix, "err", err)
-		if !sleepContext(ctx, cfg.RecoveryWaitTime) {
+		if !outputs.SleepContext(ctx, cfg.RecoveryWaitTime) {
 			return
 		}
 		goto CRPROD
@@ -808,7 +808,7 @@ CRPROD:
 						kafkaNumberOfFailSendMsgs.WithLabelValues(cfg.Name, kafkaCfg.ClientID, "send_error").Inc()
 					}
 					producer.Close()
-					if !sleepContext(ctx, cfg.RecoveryWaitTime) {
+					if !outputs.SleepContext(ctx, cfg.RecoveryWaitTime) {
 						return
 					}
 					goto CRPROD
@@ -963,17 +963,6 @@ func needsProducerRestart(old, nw *config) bool {
 		return true
 	}
 	return false
-}
-
-func sleepContext(ctx context.Context, d time.Duration) bool {
-	timer := time.NewTimer(d)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return false
-	case <-timer.C:
-		return true
-	}
 }
 
 func needsWorkerRestart(old, nw *config) bool {

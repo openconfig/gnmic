@@ -439,10 +439,12 @@ func (i *influxDBOutput) Update(ctx context.Context, cfg map[string]any) error {
 
 		// health check if enabled
 		if newCfg.HealthCheckPeriod > 0 {
-			if _, err := newClient.Health(ctx); err != nil {
+			hctx, cancel := context.WithTimeout(ctx, defaultWriteTimeout)
+			if _, err := newClient.Health(hctx); err != nil {
 				// do not return error, continue
 				i.logger.Warn("update: influx health probe failed (continuing)", "err", err)
 			}
+			cancel()
 		}
 
 		// Publish the new client before starting the new workers so they pick
@@ -473,7 +475,7 @@ func (i *influxDBOutput) Update(ctx context.Context, cfg map[string]any) error {
 			oldCancel()
 		}
 		if oldWG != nil {
-			oldWG.Wait()
+			i.waitWorkers(oldWG)
 		}
 		if oldClientPtr != nil && *oldClientPtr != nil {
 			(*oldClientPtr).Close()
@@ -601,8 +603,9 @@ func (i *influxDBOutput) Write(ctx context.Context, rsp proto.Message, meta outp
 		if err != nil {
 			i.logger.Warn("failed to convert message to event", "err", err)
 		}
+		deadline := time.Now().Add(defaultWriteTimeout)
 		for _, ev := range events {
-			if !i.enqueueEvent(ctx, resetChan, ev) {
+			if !i.enqueueEvent(ctx, resetChan, ev, deadline) {
 				return
 			}
 		}
@@ -627,15 +630,16 @@ func (i *influxDBOutput) WriteEvent(ctx context.Context, ev *formatters.EventMsg
 		for _, proc := range dc.evps {
 			evs = proc.Apply(evs...)
 		}
+		deadline := time.Now().Add(defaultWriteTimeout)
 		for _, pev := range evs {
-			if !i.enqueueEvent(ctx, resetChan, pev) {
+			if !i.enqueueEvent(ctx, resetChan, pev, deadline) {
 				return
 			}
 		}
 	}
 }
 
-func (i *influxDBOutput) enqueueEvent(ctx context.Context, resetChan *chan struct{}, ev *formatters.EventMsg) bool {
+func (i *influxDBOutput) enqueueEvent(ctx context.Context, resetChan *chan struct{}, ev *formatters.EventMsg, deadline time.Time) bool {
 	if resetChan == nil {
 		return false
 	}
@@ -648,7 +652,12 @@ func (i *influxDBOutput) enqueueEvent(ctx context.Context, resetChan *chan struc
 		return true
 	default:
 	}
-	timer := time.NewTimer(defaultWriteTimeout)
+	remaining := time.Until(deadline)
+	if remaining <= 0 {
+		i.dropEvent()
+		return true
+	}
+	timer := time.NewTimer(remaining)
 	defer timer.Stop()
 	select {
 	case <-ctx.Done():
@@ -658,11 +667,32 @@ func (i *influxDBOutput) enqueueEvent(ctx context.Context, resetChan *chan struc
 	case i.eventChan <- ev:
 		return true
 	case <-timer.C:
-		i.logger.Warn("dropping influx event because output is not consuming")
-		if cfg := i.cfg.Load(); cfg != nil && cfg.EnableMetrics {
-			influxWriteDropped.WithLabelValues(cfg.Name).Inc()
-		}
+		i.dropEvent()
 		return true
+	}
+}
+
+func (i *influxDBOutput) waitWorkers(wg *sync.WaitGroup) bool {
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+	timer := time.NewTimer(defaultWriteTimeout)
+	defer timer.Stop()
+	select {
+	case <-done:
+		return true
+	case <-timer.C:
+		i.logger.Warn("timed out waiting for influx workers to stop")
+		return false
+	}
+}
+
+func (i *influxDBOutput) dropEvent() {
+	i.logger.Warn("dropping influx event because output is not consuming")
+	if cfg := i.cfg.Load(); cfg != nil && cfg.EnableMetrics {
+		influxWriteDropped.WithLabelValues(cfg.Name).Inc()
 	}
 }
 
@@ -694,19 +724,7 @@ func (i *influxDBOutput) Close() error {
 		// Wait for the workers to release the client before closing it.
 		workersStopped := true
 		if i.wg != nil {
-			done := make(chan struct{})
-			go func() {
-				i.wg.Wait()
-				close(done)
-			}()
-			timer := time.NewTimer(defaultWriteTimeout)
-			select {
-			case <-done:
-				timer.Stop()
-			case <-timer.C:
-				workersStopped = false
-				i.logger.Warn("timed out waiting for influx workers to stop")
-			}
+			workersStopped = i.waitWorkers(i.wg)
 		}
 
 		if workersStopped {

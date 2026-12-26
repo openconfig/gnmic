@@ -375,6 +375,8 @@ func (s *snmpOutput) Write(ctx context.Context, m proto.Message, meta outputs.Me
 			case <-ctx.Done():
 				return
 			case s.eventChan <- ev:
+			default:
+				s.logger.Warn("dropping SNMP event because output buffer is full")
 			}
 		}
 	}

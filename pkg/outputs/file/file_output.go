@@ -352,9 +352,6 @@ func (f *File) Update(ctx context.Context, cfgMap map[string]any) error {
 		dc.msgTpl = dc.msgTpl.Funcs(outputs.TemplateFuncs)
 	}
 
-	// store new dynamic config
-	f.dynCfg.Store(dc)
-
 	// check if file needs to be reopened
 	needsFileReopen := fileNeedsReopen(currCfg, newCfg)
 
@@ -373,6 +370,9 @@ func (f *File) Update(ctx context.Context, cfgMap map[string]any) error {
 			(*oldFile).Close()
 		}
 	}
+
+	// store new dynamic config only after the file open succeeded
+	f.dynCfg.Store(dc)
 
 	// update semaphore if concurrency limit changed
 	if currCfg == nil || currCfg.ConcurrencyLimit != newCfg.ConcurrencyLimit {

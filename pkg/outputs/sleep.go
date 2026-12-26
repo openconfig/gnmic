@@ -5,20 +5,12 @@ package outputs
 import (
 	"context"
 	"time"
+
+	"github.com/openconfig/gnmic/pkg/utils"
 )
 
 // SleepContext waits for d or until ctx is cancelled. It reports whether the
 // wait completed without cancellation.
 func SleepContext(ctx context.Context, d time.Duration) bool {
-	if d <= 0 {
-		return ctx.Err() == nil
-	}
-	timer := time.NewTimer(d)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return false
-	case <-timer.C:
-		return true
-	}
+	return utils.SleepContext(ctx, d)
 }

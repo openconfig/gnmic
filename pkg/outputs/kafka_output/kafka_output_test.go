@@ -909,10 +909,10 @@ func TestKafkaOutput_SyncCloseDuringRetryWait(t *testing.T) {
 func TestSleepContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if sleepContext(ctx, time.Second) {
+	if outputs.SleepContext(ctx, time.Second) {
 		t.Fatal("expected cancelled sleep to return false")
 	}
-	if !sleepContext(context.Background(), time.Millisecond) {
+	if !outputs.SleepContext(context.Background(), time.Millisecond) {
 		t.Fatal("expected completed sleep to return true")
 	}
 }

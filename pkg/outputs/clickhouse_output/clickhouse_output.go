@@ -433,14 +433,10 @@ func wait(ctx context.Context, d time.Duration) error {
 	if d <= 0 {
 		d = time.Second
 	}
-	t := time.NewTimer(d)
-	defer t.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-t.C:
+	if outputs.SleepContext(ctx, d) {
 		return nil
 	}
+	return ctx.Err()
 }
 
 // waitLiveConn blocks until a non-nil connection is stored, ctx ends, or cfg is removed.
@@ -588,7 +584,18 @@ func (o *clickhouseOutput) Update(ctx context.Context, cfg map[string]any) error
 		oldCancel()
 	}
 	if oldWG != nil {
-		oldWG.Wait()
+		done := make(chan struct{})
+		go func() {
+			oldWG.Wait()
+			close(done)
+		}()
+		timer := time.NewTimer(defaultTimeout)
+		select {
+		case <-done:
+			timer.Stop()
+		case <-timer.C:
+			o.logger.Warn("timed out waiting for clickhouse workers to stop")
+		}
 	}
 
 	if swapChan {
@@ -865,6 +872,12 @@ func (o *clickhouseOutput) flushBatch(ctx context.Context, batch []telemetryRow)
 	if cfg == nil {
 		return
 	}
+	shutdown := ctx.Err() != nil
+	if shutdown {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.Background(), cfg.Timeout)
+		defer cancel()
+	}
 	if !o.waitLiveConn(ctx, cfg, len(batch)) {
 		return
 	}
@@ -885,10 +898,17 @@ func (o *clickhouseOutput) flushBatch(ctx context.Context, batch []telemetryRow)
 		start := time.Now()
 		for {
 			if ctx.Err() != nil {
-				if cfg.EnableMetrics {
-					chFailedRows.WithLabelValues(cfg.Name, cfg.Table, "shutdown").Add(float64(len(chunk)))
+				if !shutdown {
+					shutdown = true
+					var cancel context.CancelFunc
+					ctx, cancel = context.WithTimeout(context.Background(), cfg.Timeout)
+					defer cancel()
+				} else {
+					if cfg.EnableMetrics {
+						chFailedRows.WithLabelValues(cfg.Name, cfg.Table, "shutdown").Add(float64(len(chunk)))
+					}
+					return
 				}
-				return
 			}
 			insertCtx, cancel := context.WithTimeout(ctx, cfg.Timeout)
 			o.insertMu.Lock()
@@ -897,6 +917,15 @@ func (o *clickhouseOutput) flushBatch(ctx context.Context, batch []telemetryRow)
 			cancel()
 			if err == nil {
 				break
+			}
+			if ctx.Err() != nil && !shutdown {
+				continue
+			}
+			if shutdown {
+				if cfg.EnableMetrics {
+					chFailedRows.WithLabelValues(cfg.Name, cfg.Table, "shutdown").Add(float64(len(chunk)))
+				}
+				return
 			}
 			o.logger.Error("clickhouse batch insert failed", "err", err)
 			o.logger.Warn("reconnecting to clickhouse after insert failure", "wait", cfg.RecoveryWaitTime)
@@ -975,7 +1004,18 @@ func (o *clickhouseOutput) Close() error {
 		o.cancelFn()
 	}
 	if o.wg != nil {
-		o.wg.Wait()
+		done := make(chan struct{})
+		go func() {
+			o.wg.Wait()
+			close(done)
+		}()
+		timer := time.NewTimer(defaultTimeout)
+		select {
+		case <-done:
+			timer.Stop()
+		case <-timer.C:
+			o.logger.Warn("timed out waiting for clickhouse workers to stop")
+		}
 	}
 	o.closeOnce.Do(func() {
 		close(o.closeSig)

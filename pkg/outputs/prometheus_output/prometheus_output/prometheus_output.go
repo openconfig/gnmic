@@ -381,8 +381,6 @@ func (p *prometheusOutput) Update(ctx context.Context, cfg map[string]any) error
 		ExportTimestamps:       tmp.ExportTimestamps,
 	}
 
-	p.dynCfg.Store(dc)
-
 	// rebuild http objects if needed
 	p.Lock()
 	hasServer := p.server != nil
@@ -424,8 +422,8 @@ func (p *prometheusOutput) Update(ctx context.Context, cfg map[string]any) error
 	var newListener net.Listener
 	var newServer *http.Server
 	if rebuildHTTPServer {
-		listenChanged := currCfg == nil || currCfg.Listen != tmp.Listen || !currCfg.TLS.Equal(tmp.TLS)
-		if !listenChanged {
+		reusePort := currCfg != nil && listenPort(currCfg.Listen) == listenPort(tmp.Listen)
+		if reusePort {
 			p.Lock()
 			oldServer := p.server
 			p.Unlock()
@@ -436,7 +434,7 @@ func (p *prometheusOutput) Update(ctx context.Context, cfg map[string]any) error
 		var err error
 		newListener, err = p.createListenerFor(&tmp)
 		if err != nil {
-			if !listenChanged && currCfg != nil {
+			if reusePort && currCfg != nil {
 				if restoreErr := p.serveHTTP(currCfg); restoreErr != nil {
 					p.logger.Error("failed to restore prometheus HTTP server", "err", restoreErr)
 				}
@@ -446,7 +444,7 @@ func (p *prometheusOutput) Update(ctx context.Context, cfg map[string]any) error
 			}
 			return err
 		}
-		if listenChanged {
+		if !reusePort {
 			p.Lock()
 			oldServer := p.server
 			p.Unlock()
@@ -466,6 +464,7 @@ func (p *prometheusOutput) Update(ctx context.Context, cfg map[string]any) error
 	oldCache := p.gnmiCache
 
 	p.cfg.Store(&tmp)
+	p.dynCfg.Store(dc)
 
 	if newCache != nil || (oldCache != nil && tmp.CacheConfig == nil) {
 		p.gnmiCache = newCache
@@ -522,7 +521,7 @@ func (p *prometheusOutput) Update(ctx context.Context, cfg map[string]any) error
 	if oldRunCfn != nil {
 		oldRunCfn()
 	}
-	p.regWG.Wait()
+	p.waitServiceRegistration(5 * time.Second)
 
 	if tmp.CacheConfig == nil {
 		p.wg.Add(1)
@@ -544,6 +543,29 @@ func (p *prometheusOutput) startServiceRegistration(ctx context.Context) {
 		defer p.regWG.Done()
 		p.registerService(ctx)
 	}()
+}
+
+func (p *prometheusOutput) waitServiceRegistration(timeout time.Duration) {
+	done := make(chan struct{})
+	go func() {
+		p.regWG.Wait()
+		close(done)
+	}()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-done:
+	case <-timer.C:
+		p.logger.Warn("timed out waiting for prometheus service registration to stop")
+	}
+}
+
+func listenPort(addr string) string {
+	_, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return addr
+	}
+	return port
 }
 
 func (p *prometheusOutput) serveHTTP(c *config) error {
@@ -708,7 +730,7 @@ func (p *prometheusOutput) Close() error {
 	if runCfn != nil {
 		runCfn()
 	}
-	p.regWG.Wait()
+	p.waitServiceRegistration(5 * time.Second)
 	if gnmiCache != nil {
 		gnmiCache.Stop()
 	}
