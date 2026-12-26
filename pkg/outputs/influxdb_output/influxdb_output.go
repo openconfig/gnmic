@@ -48,6 +48,13 @@ const (
 	minHealthCheckPeriod   = 30 * time.Second
 	defaultCacheFlushTimer = 5 * time.Second
 	defaultWriteTimeout    = time.Second
+	// enqueueTimeout bounds how long Write and WriteEvent wait for a worker to
+	// take an event before dropping it. It must ride out ordinary flush stalls
+	// on a healthy server while keeping an outage from stalling the pipeline.
+	enqueueTimeout = 2 * time.Second
+	// defaultHealthTimeout bounds the one-off health probes in Init and Update.
+	// A probe slower than this is logged, never treated as an outage.
+	defaultHealthTimeout = 3 * time.Second
 
 	numWorkers     = 1
 	outputType     = "influxdb"
@@ -270,7 +277,7 @@ func (i *influxDBOutput) Init(ctx context.Context, name string, cfg map[string]i
 		// startup, but do not block on it: Init previously retried here
 		// forever, so gnmic never finished starting while influx was down.
 		// Recovery is the health check goroutine's job, matching Update().
-		hctx, hcancel := context.WithTimeout(ctx, defaultWriteTimeout)
+		hctx, hcancel := context.WithTimeout(ctx, defaultHealthTimeout)
 		if err := i.health(hctx); err != nil {
 			i.logger.Warn("influxdb health probe failed at init (continuing)", "err", err)
 		}
@@ -441,7 +448,7 @@ func (i *influxDBOutput) Update(ctx context.Context, cfg map[string]any) error {
 
 		// health check if enabled
 		if newCfg.HealthCheckPeriod > 0 {
-			hctx, cancel := context.WithTimeout(ctx, defaultWriteTimeout)
+			hctx, cancel := context.WithTimeout(ctx, defaultHealthTimeout)
 			if _, err := newClient.Health(hctx); err != nil {
 				// do not return error, continue
 				i.logger.Warn("update: influx health probe failed (continuing)", "err", err)
@@ -476,12 +483,8 @@ func (i *influxDBOutput) Update(ctx context.Context, cfg map[string]any) error {
 		if oldCancel != nil {
 			oldCancel()
 		}
-		workersStopped := true
-		if oldWG != nil {
-			workersStopped = i.waitWorkers(oldWG)
-		}
-		if workersStopped && oldClientPtr != nil && *oldClientPtr != nil {
-			i.closeClient(*oldClientPtr)
+		if oldClientPtr != nil {
+			i.closeClientAfter(*oldClientPtr, oldWG)
 		}
 	}
 
@@ -531,9 +534,17 @@ func (i *influxDBOutput) Update(ctx context.Context, cfg map[string]any) error {
 			i.healthCancel = nil
 		}
 		if newPeriod > 0 {
-			hctx, cancel := context.WithTimeout(ctx, defaultWriteTimeout)
-			_ = i.health(hctx)
-			cancel()
+			// Informational only: a slow answer here must not reset the
+			// workers, so probe the client directly instead of i.health().
+			if !needsClientRebuild {
+				if clientPtr := i.client.Load(); clientPtr != nil && *clientPtr != nil {
+					hctx, cancel := context.WithTimeout(ctx, defaultHealthTimeout)
+					if _, err := (*clientPtr).Health(hctx); err != nil {
+						i.logger.Warn("update: influx health probe failed (continuing)", "err", err)
+					}
+					cancel()
+				}
+			}
 			hcCtx, hcCancel := context.WithCancel(ctx)
 			i.healthCancel = hcCancel
 			go i.healthCheck(hcCtx)
@@ -608,7 +619,7 @@ func (i *influxDBOutput) Write(ctx context.Context, rsp proto.Message, meta outp
 		if err != nil {
 			i.logger.Warn("failed to convert message to event", "err", err)
 		}
-		deadline := time.Now().Add(defaultWriteTimeout)
+		deadline := time.Now().Add(enqueueTimeout)
 		for _, ev := range events {
 			if !i.enqueueEvent(ctx, resetChan, ev, deadline) {
 				return
@@ -635,7 +646,7 @@ func (i *influxDBOutput) WriteEvent(ctx context.Context, ev *formatters.EventMsg
 		for _, proc := range dc.evps {
 			evs = proc.Apply(evs...)
 		}
-		deadline := time.Now().Add(defaultWriteTimeout)
+		deadline := time.Now().Add(enqueueTimeout)
 		for _, pev := range evs {
 			if !i.enqueueEvent(ctx, resetChan, pev, deadline) {
 				return
@@ -712,6 +723,24 @@ func (i *influxDBOutput) waitWorkers(wg *sync.WaitGroup) bool {
 	}
 }
 
+// closeClientAfter closes client once the workers in wg have released it. It
+// waits a bounded time so Update and Close stay responsive; if the workers are
+// still flushing, the close is handed to a goroutine that runs it when they
+// exit, so the client is never simply dropped.
+func (i *influxDBOutput) closeClientAfter(client influxdb2.Client, wg *sync.WaitGroup) {
+	if client == nil {
+		return
+	}
+	if wg == nil || i.waitWorkers(wg) {
+		i.closeClient(client)
+		return
+	}
+	go func() {
+		wg.Wait()
+		i.closeClient(client)
+	}()
+}
+
 func (i *influxDBOutput) dropEvent() {
 	i.logger.Warn("dropping influx event because output is not consuming")
 	if cfg := i.cfg.Load(); cfg != nil && cfg.EnableMetrics {
@@ -745,16 +774,8 @@ func (i *influxDBOutput) Close() error {
 		}
 
 		// Wait for the workers to release the client before closing it.
-		workersStopped := true
-		if i.wg != nil {
-			workersStopped = i.waitWorkers(i.wg)
-		}
-
-		if workersStopped {
-			clientPtr := i.client.Load()
-			if clientPtr != nil && *clientPtr != nil {
-				i.closeClient(*clientPtr)
-			}
+		if clientPtr := i.client.Load(); clientPtr != nil {
+			i.closeClientAfter(*clientPtr, i.wg)
 		}
 		i.logger.Info("closed")
 	})
