@@ -1,10 +1,11 @@
 package testutil
 
 import (
+	"context"
 	"testing"
 
-	"github.com/openconfig/gnmic/pkg/config"
 	collstore "github.com/openconfig/gnmic/pkg/collector/store"
+	"github.com/openconfig/gnmic/pkg/config"
 	"github.com/zestor-dev/zestor/store"
 	"github.com/zestor-dev/zestor/store/gomap"
 )
@@ -20,7 +21,7 @@ func NewTestStore(t *testing.T) *collstore.Store {
 
 func SeedGlobalFlags(t *testing.T, st *collstore.Store) {
 	t.Helper()
-	if _, err := st.Config.Set("global-flags", "global-flags", config.GlobalFlags{Encoding: "json"}); err != nil {
+	if _, err := st.Config.Set(context.Background(), "global-flags", "global-flags", config.GlobalFlags{Encoding: "json"}); err != nil {
 		t.Fatalf("seed global-flags: %v", err)
 	}
 }

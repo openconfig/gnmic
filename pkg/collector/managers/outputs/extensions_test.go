@@ -33,7 +33,7 @@ func TestCreateOutputExtensionDecoder(t *testing.T) {
 		t.Fatal(err)
 	}
 	st := testutil.NewTestStore(t)
-	_, err := st.Config.Set("global-flags", "global-flags", config.GlobalFlags{
+	_, err := st.Config.Set(context.Background(), "global-flags", "global-flags", config.GlobalFlags{
 		ProtoDir:             []string{dir},
 		ProtoFile:            []string{"ext.proto"},
 		RegisteredExtensions: []string{"999:test.Info"},

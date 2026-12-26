@@ -135,7 +135,7 @@ func (a *asciigraphOutput) String() string {
 }
 
 func (a *asciigraphOutput) setEventProcessors(logger *slog.Logger) error {
-	tcs, ps, acts, err := gutils.GetConfigMaps(a.store)
+	tcs, ps, acts, err := gutils.GetConfigMaps(context.Background(), a.store)
 	if err != nil {
 		return err
 	}

@@ -363,7 +363,7 @@ func UpdateProcessorInSlice(
 	processorName string,
 	pcfg map[string]any,
 ) ([]formatters.EventProcessor, bool, error) {
-	tcs, ps, acts, err := pkgutils.GetConfigMaps(storeObj)
+	tcs, ps, acts, err := pkgutils.GetConfigMaps(context.Background(), storeObj)
 	if err != nil {
 		return nil, false, err
 	}

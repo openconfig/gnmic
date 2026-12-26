@@ -1,6 +1,7 @@
 package apiserver
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -46,10 +47,10 @@ func getConfigTarget(t *testing.T, base, name string) *types.TargetConfig {
 
 func TestServer_TargetNamesWithSlash(t *testing.T) {
 	s := newTestServer(t)
-	if _, err := s.store.Config.Set("subscriptions", "sub1", &types.SubscriptionConfig{Name: "sub1"}); err != nil {
+	if _, err := s.store.Config.Set(context.Background(), "subscriptions", "sub1", &types.SubscriptionConfig{Name: "sub1"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.store.Config.Set("outputs", "out1", map[string]any{"type": "file"}); err != nil {
+	if _, err := s.store.Config.Set(context.Background(), "outputs", "out1", map[string]any{"type": "file"}); err != nil {
 		t.Fatal(err)
 	}
 	ts := httptest.NewServer(s.router)
@@ -190,7 +191,7 @@ func TestServer_TargetNamesWithSlash(t *testing.T) {
 
 func TestServer_NonTargetPathParamsStillDecoded(t *testing.T) {
 	s := newTestServer(t)
-	if _, err := s.store.Config.Set("subscriptions", "my sub", &types.SubscriptionConfig{Name: "my sub"}); err != nil {
+	if _, err := s.store.Config.Set(context.Background(), "subscriptions", "my sub", &types.SubscriptionConfig{Name: "my sub"}); err != nil {
 		t.Fatal(err)
 	}
 	ts := httptest.NewServer(s.router)

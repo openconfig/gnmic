@@ -9,6 +9,7 @@
 package logging
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"log/slog"
@@ -58,7 +59,7 @@ func NewHandler(w io.Writer, opts *slog.HandlerOptions, format string) slog.Hand
 }
 
 func NewLogger(store store.Store[any], args ...any) *slog.Logger {
-	cfg, ok, err := store.Get("global-flags", "global-flags")
+	cfg, ok, err := store.Get(context.Background(), "global-flags", "global-flags")
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "error getting global flags: %v. Building a default logger.\n", err)
 		return GetLogger(slog.LevelInfo, args...)

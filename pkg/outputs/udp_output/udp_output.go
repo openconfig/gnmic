@@ -84,7 +84,7 @@ type Config struct {
 }
 
 func (u *udpSock) buildEventProcessors(logger *slog.Logger, eventProcessors []string) ([]formatters.EventProcessor, error) {
-	tcs, ps, acts, err := gutils.GetConfigMaps(u.store)
+	tcs, ps, acts, err := gutils.GetConfigMaps(context.Background(), u.store)
 	if err != nil {
 		return nil, err
 	}

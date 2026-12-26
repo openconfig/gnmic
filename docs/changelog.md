@@ -7,6 +7,10 @@ tags:
 
 ### Unreleased
 
+- Collector mode:
+
+    - Store watch buffer size defaults to 1024 and can be changed with `GNMIC_STORE_WATCH_BUFFER_SIZE`. The previous zestor default of 128 dropped or overflowed watches when a loader or apply wrote more than 128 objects at once.
+
 - Outputs:
 
     - Kafka: the default `kafka-version` is now `2.5.0`, matching the Kafka input. Previously the output inherited the Sarama client default. See [Kafka output](user_guide/outputs/kafka_output.md).

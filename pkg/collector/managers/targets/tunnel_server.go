@@ -15,6 +15,7 @@ import (
 	grpc_prometheus "github.com/grpc-ecosystem/go-grpc-prometheus"
 	"github.com/openconfig/gnmic/pkg/api/types"
 	"github.com/openconfig/gnmic/pkg/api/utils"
+	collstore "github.com/openconfig/gnmic/pkg/collector/store"
 	"github.com/openconfig/gnmic/pkg/config"
 	"github.com/openconfig/gnmic/pkg/logging"
 	tpb "github.com/openconfig/grpctunnel/proto/tunnel"
@@ -43,6 +44,7 @@ type tunnelServer struct {
 	store         store.Store[any]
 	logger        *slog.Logger
 	reg           *prometheus.Registry
+	ctx           context.Context
 
 	// track currently connected tunnel targets so we can reconcile when
 	// tunnel-target-matches are created, updated, or deleted.
@@ -143,8 +145,9 @@ func (ts *tunnelServer) startTunnelServer(ctx context.Context) error {
 	// bail out before the server is built. Callers must still check whether the
 	// server actually came up.
 	defer ts.signalReady()
+	ts.ctx = ctx
 
-	tscfg, found, err := ts.store.Get("tunnel-server", "tunnel-server")
+	tscfg, found, err := ts.store.Get(ctx, "tunnel-server", "tunnel-server")
 	if err != nil {
 		return err
 	}
@@ -214,10 +217,9 @@ func (ts *tunnelServer) startTunnelServer(ctx context.Context) error {
 
 	// watch tunnel-target-matches for CRUD operations and reconcile connected targets
 	var matchesCh <-chan *store.Event[any]
-	var matchesCancel func()
 	for {
 		var err error
-		matchesCh, matchesCancel, err = ts.store.Watch("tunnel-target-matches")
+		matchesCh, err = ts.store.Watch(ctx, "tunnel-target-matches", collstore.WatchBufferOption())
 		if err != nil {
 			ts.logger.Error("failed to watch tunnel-target-matches", "error", err)
 			if !ts.waitRetry(ctx) {
@@ -228,7 +230,7 @@ func (ts *tunnelServer) startTunnelServer(ctx context.Context) error {
 		}
 		break
 	}
-	go ts.watchTunnelTargetMatches(ctx, matchesCh, matchesCancel)
+	go ts.watchTunnelTargetMatches(ctx, matchesCh)
 
 	// Everything observable from outside is now set and the listener is bound.
 	ts.signalReady()
@@ -268,7 +270,7 @@ func (ts *tunnelServer) addTargetHandler(tt tunnel.Target) error {
 		return nil
 	}
 	ts.logger.Info("target matched", "target", tc)
-	_, err := ts.store.Set("targets", tc.Name, tc)
+	_, err := ts.store.Set(ts.storeCtx(), "targets", tc.Name, tc)
 	if err != nil {
 		return err
 	}
@@ -289,7 +291,7 @@ func (ts *tunnelServer) deleteTargetHandler(tt tunnel.Target) error {
 		return nil
 	}
 
-	_, _, err := ts.store.Delete("targets", tt.ID)
+	_, _, err := ts.store.Delete(ts.storeCtx(), "targets", tt.ID)
 	if err != nil {
 		ts.logger.Error("failed to delete tunnel target from configStore", "error", err)
 	}
@@ -300,7 +302,7 @@ func (ts *tunnelServer) deleteTargetHandler(tt tunnel.Target) error {
 // Tunnel-created targets set TunnelTargetType; operator targets leave it empty.
 // A missing target is not operator-owned, so the tunnel server may create it.
 func (ts *tunnelServer) operatorOwned(name string) bool {
-	v, ok, err := ts.store.Get("targets", name)
+	v, ok, err := ts.store.Get(ts.storeCtx(), "targets", name)
 	if err != nil || !ok || v == nil {
 		return false
 	}
@@ -320,7 +322,7 @@ func (ts *tunnelServer) serverHandler(ss tunnel.ServerSession, rwc io.ReadWriteC
 }
 
 func (ts *tunnelServer) getTunnelTargetMatch(tt tunnel.Target) *types.TargetConfig {
-	matchingConfigs, err := ts.store.List("tunnel-target-matches", func(key string, value any) bool {
+	matchingConfigs, err := ts.store.List(ts.storeCtx(), "tunnel-target-matches", func(key string, value any) bool {
 		tm, ok := value.(*config.TunnelTargetMatch)
 		if !ok {
 			return false
@@ -361,7 +363,7 @@ func (ts *tunnelServer) getTunnelTargetMatch(tt tunnel.Target) *types.TargetConf
 	*tc = mconfig.Config
 	tc.Name = tt.ID
 	tc.TunnelTargetType = tt.Type
-	err = config.SetTargetConfigDefaults(ts.store, tc)
+	err = config.SetTargetConfigDefaults(ts.storeCtx(), ts.store, tc)
 	if err != nil {
 		ts.logger.Error("failed to set target config defaults", "error", err, "id", tt.ID, "type", tt.Type)
 		return nil
@@ -372,8 +374,7 @@ func (ts *tunnelServer) getTunnelTargetMatch(tt tunnel.Target) *types.TargetConf
 
 // watchTunnelTargetMatches watches for changes to tunnel-target-matches and
 // reconciles all connected tunnel targets when a match is created, updated, or deleted.
-func (ts *tunnelServer) watchTunnelTargetMatches(ctx context.Context, ch <-chan *store.Event[any], cancel func()) {
-	defer cancel()
+func (ts *tunnelServer) watchTunnelTargetMatches(ctx context.Context, ch <-chan *store.Event[any]) {
 	ts.logger.Info("starting tunnel-target-matches watcher")
 	for {
 		select {
@@ -381,9 +382,20 @@ func (ts *tunnelServer) watchTunnelTargetMatches(ctx context.Context, ch <-chan 
 			ts.logger.Info("tunnel-target-matches watcher stopped")
 			return
 		case ev, ok := <-ch:
-			if !ok {
-				ts.logger.Info("tunnel-target-matches watch channel closed")
-				return
+			if !ok || ev.EventType == store.EventTypeError {
+				if ctx.Err() != nil {
+					ts.logger.Info("tunnel-target-matches watcher stopped")
+					return
+				}
+				ts.logger.Error("tunnel-target-matches watch ended, restarting", "error", watchEventErr(ev, ok))
+				var err error
+				ch, err = ts.store.Watch(ctx, "tunnel-target-matches", collstore.WatchBufferOption())
+				if err != nil {
+					ts.logger.Error("failed to restart tunnel-target-matches watch", "error", err)
+					return
+				}
+				ts.reconcileConnectedTargets()
+				continue
 			}
 			ts.logger.Info("tunnel-target-match changed, reconciling connected targets",
 				"eventType", ev.EventType,
@@ -428,7 +440,7 @@ func (ts *tunnelServer) reconcileConnectedTargets() {
 				"targetID", tt.ID,
 				"targetType", tt.Type,
 			)
-			_, err := ts.store.Set("targets", tc.Name, tc)
+			_, err := ts.store.Set(ts.storeCtx(), "targets", tc.Name, tc)
 			if err != nil {
 				ts.logger.Error("failed to upsert tunnel target config",
 					"targetID", tt.ID,
@@ -448,7 +460,7 @@ func (ts *tunnelServer) reconcileConnectedTargets() {
 				"targetID", tt.ID,
 				"targetType", tt.Type,
 			)
-			_, _, err := ts.store.Delete("targets", tt.ID)
+			_, _, err := ts.store.Delete(ts.storeCtx(), "targets", tt.ID)
 			if err != nil {
 				ts.logger.Error("failed to delete tunnel target config",
 					"targetID", tt.ID,
@@ -459,4 +471,11 @@ func (ts *tunnelServer) reconcileConnectedTargets() {
 	}
 
 	ts.logger.Info("tunnel target reconciliation complete", "count", len(ts.connectedTargets))
+}
+
+func (ts *tunnelServer) storeCtx() context.Context {
+	if ts.ctx != nil {
+		return ts.ctx
+	}
+	return context.Background()
 }

@@ -75,15 +75,18 @@ func (mgr *OutputsManager) Start(cache cache.Cache, wg *sync.WaitGroup) error {
 	// register metrics
 	mgr.registerMetrics()
 	// watch outputs config changes
-	outputCh, outputsCancel, err := mgr.store.Config.Watch("outputs",
-		store.WithInitialReplay[any]())
+	watchCtx, watchCancel := context.WithCancel(mgr.ctx)
+	outputCh, err := mgr.store.Config.Watch(watchCtx, "outputs",
+		store.WithInitialReplay[any](), collstore.WatchBufferOption())
 	if err != nil {
+		watchCancel()
 		return err
 	}
 	// watch processors config changes (update only)
-	procsCh, processorsCancel, err := mgr.store.Config.Watch("processors",
-		store.WithEventTypes[any](store.EventTypeUpdate))
+	procsCh, err := mgr.store.Config.Watch(watchCtx, "processors",
+		store.WithEventTypes[any](store.EventTypeUpdate), collstore.WatchBufferOption())
 	if err != nil {
+		watchCancel()
 		return err
 	}
 
@@ -95,15 +98,24 @@ func (mgr *OutputsManager) Start(cache cache.Cache, wg *sync.WaitGroup) error {
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		defer outputsCancel()
-		defer processorsCancel()
+		defer watchCancel()
 		for {
 			select {
 			case <-mgr.ctx.Done():
 				return
 			case ev, ok := <-outputCh:
-				if !ok {
-					return
+				if !ok || ev.EventType == store.EventTypeError {
+					if watchCtx.Err() != nil {
+						return
+					}
+					mgr.logger.Error("outputs watch ended, restarting", "error", watchEventErr(ev, ok))
+					var err error
+					outputCh, err = mgr.store.Config.Watch(watchCtx, "outputs", store.WithInitialReplay[any](), collstore.WatchBufferOption())
+					if err != nil {
+						mgr.logger.Error("failed to restart outputs watch", "error", err)
+						return
+					}
+					continue
 				}
 				mgr.logger.Info("got output event", "event", ev)
 				cfg, ok := ev.Object.(map[string]any)
@@ -120,8 +132,18 @@ func (mgr *OutputsManager) Start(cache cache.Cache, wg *sync.WaitGroup) error {
 					mgr.DeleteOutput(ev.Name)
 				}
 			case ev, ok := <-procsCh:
-				if !ok {
-					return
+				if !ok || ev.EventType == store.EventTypeError {
+					if watchCtx.Err() != nil {
+						return
+					}
+					mgr.logger.Error("processors watch ended, restarting", "error", watchEventErr(ev, ok))
+					var err error
+					procsCh, err = mgr.store.Config.Watch(watchCtx, "processors", store.WithEventTypes[any](store.EventTypeUpdate), collstore.WatchBufferOption())
+					if err != nil {
+						mgr.logger.Error("failed to restart processors watch", "error", err)
+						return
+					}
+					continue
 				}
 				mgr.logger.Info("got processor event", "event", ev)
 				cfg, ok := ev.Object.(map[string]any)
@@ -227,7 +249,7 @@ func (mgr *OutputsManager) getOutputsForTarget(outputs map[string]struct{}) []*M
 // created, outputs still run and write registered extensions encoded.
 func (mgr *OutputsManager) extensionDecoder() *formatters.ExtensionDecoder {
 	mgr.extDecoderOnce.Do(func() {
-		v, ok, err := mgr.store.Config.Get("global-flags", "global-flags")
+		v, ok, err := mgr.store.Config.Get(mgr.storeCtx(), "global-flags", "global-flags")
 		if err != nil {
 			mgr.logger.Error("failed to get global flags", "error", err)
 			return
@@ -271,7 +293,7 @@ func (mgr *OutputsManager) createOutput(name string, cfg map[string]any) {
 		outputs.WithExtensionDecoder(mgr.extensionDecoder()),
 	}
 
-	clustering, ok, err := mgr.store.Config.Get("clustering", "clustering")
+	clustering, ok, err := mgr.store.Config.Get(mgr.storeCtx(), "clustering", "clustering")
 	if err != nil {
 		mgr.logger.Error("failed to get clustering for output", "name", name, "error", err)
 		return
@@ -362,9 +384,9 @@ func (mgr *OutputsManager) DeleteOutput(name string) error {
 		mgr.untrackProcessorsInUse(name, procs)
 		mgr.setOutputState(name, collstore.StateStopped, "")
 		delete(mgr.outputs, name)
-		mgr.store.Config.Delete("outputs", name)
+		mgr.store.Config.Delete(mgr.storeCtx(), "outputs", name)
 	}
-	mgr.store.State.Delete(collstore.KindOutputs, name)
+	mgr.store.State.Delete(mgr.storeCtx(), collstore.KindOutputs, name)
 	return nil
 }
 
@@ -503,7 +525,7 @@ func (mgr *OutputsManager) setOutputState(name, state, failedReason string) {
 			LastUpdated:   time.Now(),
 		},
 	}
-	mgr.store.State.Set(collstore.KindOutputs, name, os)
+	mgr.store.State.Set(mgr.storeCtx(), collstore.KindOutputs, name, os)
 }
 
 func (mgr *OutputsManager) getOutputStateStr(name string) string {
@@ -516,7 +538,7 @@ func (mgr *OutputsManager) getOutputStateStr(name string) string {
 
 // GetOutputState returns the runtime state of an output from the state store.
 func (mgr *OutputsManager) GetOutputState(name string) *collstore.OutputState {
-	v, ok, err := mgr.store.State.Get(collstore.KindOutputs, name)
+	v, ok, err := mgr.store.State.Get(mgr.storeCtx(), collstore.KindOutputs, name)
 	if err != nil || !ok {
 		return nil
 	}
@@ -530,11 +552,28 @@ func (mgr *OutputsManager) GetOutputState(name string) *collstore.OutputState {
 // ListOutputStates returns all output states from the state store.
 func (mgr *OutputsManager) ListOutputStates() []*collstore.OutputState {
 	states := make([]*collstore.OutputState, 0)
-	mgr.store.State.List(collstore.KindOutputs, func(name string, v any) bool {
+	mgr.store.State.List(mgr.storeCtx(), collstore.KindOutputs, func(name string, v any) bool {
 		if os, ok := v.(*collstore.OutputState); ok {
 			states = append(states, os)
 		}
 		return false
 	})
 	return states
+}
+
+func (mgr *OutputsManager) storeCtx() context.Context {
+	if mgr.ctx != nil {
+		return mgr.ctx
+	}
+	return context.Background()
+}
+
+func watchEventErr(ev *store.Event[any], ok bool) error {
+	if !ok {
+		return store.ErrClosed
+	}
+	if ev != nil && ev.Err != nil {
+		return ev.Err
+	}
+	return store.ErrWatchOverflow
 }

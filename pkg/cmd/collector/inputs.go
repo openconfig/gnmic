@@ -46,11 +46,11 @@ func newCollectorInputsListCmd(gApp *app.App) *cobra.Command {
 		Short:        "list inputs",
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			apiURL, err := getAPIServerURL(gApp.Store)
+			apiURL, err := getAPIServerURL(cmd.Context(), gApp.Store)
 			if err != nil {
 				return err
 			}
-			client, err := getAPIServerClient(gApp.Store)
+			client, err := getAPIServerClient(cmd.Context(), gApp.Store)
 			if err != nil {
 				return err
 			}
@@ -123,11 +123,11 @@ func newCollectorInputsGetCmd(gApp *app.App) *cobra.Command {
 			if name == "" {
 				return fmt.Errorf("input name is required")
 			}
-			apiURL, err := getAPIServerURL(gApp.Store)
+			apiURL, err := getAPIServerURL(cmd.Context(), gApp.Store)
 			if err != nil {
 				return err
 			}
-			client, err := getAPIServerClient(gApp.Store)
+			client, err := getAPIServerClient(cmd.Context(), gApp.Store)
 			if err != nil {
 				return err
 			}
@@ -201,11 +201,11 @@ func newCollectorInputsSetCmd(gApp *app.App) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			client, err := getAPIServerClient(gApp.Store)
+			client, err := getAPIServerClient(cmd.Context(), gApp.Store)
 			if err != nil {
 				return err
 			}
-			apiURL, err := getAPIServerURL(gApp.Store)
+			apiURL, err := getAPIServerURL(cmd.Context(), gApp.Store)
 			if err != nil {
 				return err
 			}
@@ -243,11 +243,11 @@ func newCollectorInputsDeleteCmd(gApp *app.App) *cobra.Command {
 			if name == "" {
 				return fmt.Errorf("input name is required")
 			}
-			apiURL, err := getAPIServerURL(gApp.Store)
+			apiURL, err := getAPIServerURL(cmd.Context(), gApp.Store)
 			if err != nil {
 				return err
 			}
-			client, err := getAPIServerClient(gApp.Store)
+			client, err := getAPIServerClient(cmd.Context(), gApp.Store)
 			if err != nil {
 				return err
 			}

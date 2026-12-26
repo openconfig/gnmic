@@ -33,7 +33,7 @@ func newTestServer(t *testing.T) *Server {
 	t.Helper()
 	ctx := context.Background()
 	cfg := gomap.NewMemStore(zstore.StoreOptions[any]{})
-	if _, err := cfg.Set("global-flags", "global-flags", config.GlobalFlags{Encoding: "json"}); err != nil {
+	if _, err := cfg.Set(context.Background(), "global-flags", "global-flags", config.GlobalFlags{Encoding: "json"}); err != nil {
 		t.Fatalf("seed global-flags: %v", err)
 	}
 	st := collstore.NewStore(cfg)
@@ -200,7 +200,7 @@ func TestServer_Start_SkipsWhenNoAPIServerConfig(t *testing.T) {
 
 func TestServer_Start_InvalidAPIServerConfigType(t *testing.T) {
 	s := newTestServer(t)
-	if _, err := s.store.Config.Set("api-server", "api-server", "not-a-server-config"); err != nil {
+	if _, err := s.store.Config.Set(context.Background(), "api-server", "api-server", "not-a-server-config"); err != nil {
 		t.Fatalf("Set: %v", err)
 	}
 	var wg sync.WaitGroup
@@ -372,7 +372,7 @@ func TestServer_ConfigTargetsPostMinimalRoundTrip(t *testing.T) {
 
 func TestServer_ConfigTargetsPatch(t *testing.T) {
 	s := newTestServer(t)
-	if _, err := s.store.Config.Set("targets", "pt1", &types.TargetConfig{Name: "pt1", Address: "127.0.0.1:1"}); err != nil {
+	if _, err := s.store.Config.Set(context.Background(), "targets", "pt1", &types.TargetConfig{Name: "pt1", Address: "127.0.0.1:1"}); err != nil {
 		t.Fatalf("seed target: %v", err)
 	}
 	ts := httptest.NewServer(s.router)
@@ -453,7 +453,7 @@ func TestServer_ConfigTargetsPatch(t *testing.T) {
 
 func TestServer_ConfigTargetsDelete(t *testing.T) {
 	s := newTestServer(t)
-	if _, err := s.store.Config.Set("targets", "dt1", &types.TargetConfig{Name: "dt1", Address: "127.0.0.1:1"}); err != nil {
+	if _, err := s.store.Config.Set(context.Background(), "targets", "dt1", &types.TargetConfig{Name: "dt1", Address: "127.0.0.1:1"}); err != nil {
 		t.Fatalf("seed target: %v", err)
 	}
 	ts := httptest.NewServer(s.router)

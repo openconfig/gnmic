@@ -89,7 +89,7 @@ func (s *Server) handleAssignmentPost(w http.ResponseWriter, r *http.Request) {
 	defer s.applyLock.RUnlock()
 
 	for _, assignment := range cfg.Assignments {
-		_, err := s.store.Config.Set("assignments", assignment.Target, assignment)
+		_, err := s.store.Config.Set(r.Context(), "assignments", assignment.Target, assignment)
 		if err != nil {
 			w.WriteHeader(http.StatusInternalServerError)
 			json.NewEncoder(w).Encode(APIErrors{Errors: []string{err.Error()}})
@@ -98,7 +98,7 @@ func (s *Server) handleAssignmentPost(w http.ResponseWriter, r *http.Request) {
 	}
 
 	for _, unassignment := range cfg.Unassignments {
-		_, _, err = s.store.Config.Delete("assignments", unassignment)
+		_, _, err = s.store.Config.Delete(r.Context(), "assignments", unassignment)
 		if err != nil {
 			w.WriteHeader(http.StatusInternalServerError)
 			json.NewEncoder(w).Encode(APIErrors{Errors: []string{err.Error()}})
@@ -117,7 +117,7 @@ func (s *Server) handleAssignmentDelete(w http.ResponseWriter, r *http.Request) 
 	id := vars["id"]
 	s.applyLock.RLock()
 	defer s.applyLock.RUnlock()
-	ok, _, err := s.store.Config.Delete("assignments", id)
+	ok, _, err := s.store.Config.Delete(r.Context(), "assignments", id)
 	if err != nil {
 		w.WriteHeader(http.StatusInternalServerError)
 		json.NewEncoder(w).Encode(APIErrors{Errors: []string{err.Error()}})
@@ -140,7 +140,7 @@ func (s *Server) handleAssignmentGet(w http.ResponseWriter, r *http.Request) {
 	vars := mux.Vars(r)
 	id := vars["id"]
 	if id == "" {
-		assignments, err := s.store.Config.List("assignments")
+		assignments, err := s.store.Config.List(r.Context(), "assignments")
 		if err != nil {
 			w.WriteHeader(http.StatusInternalServerError)
 			json.NewEncoder(w).Encode(APIErrors{Errors: []string{err.Error()}})
@@ -167,7 +167,7 @@ func (s *Server) handleAssignmentGet(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	assignment, ok, err := s.store.Config.Get("assignments", id)
+	assignment, ok, err := s.store.Config.Get(r.Context(), "assignments", id)
 	if err != nil {
 		w.WriteHeader(http.StatusInternalServerError)
 		json.NewEncoder(w).Encode(APIErrors{Errors: []string{err.Error()}})

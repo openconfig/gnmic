@@ -75,7 +75,7 @@ func flush(t *testing.T, ch chan *loaders.TargetOperation) {
 
 func storedTarget(t *testing.T, tm *TargetsManager, name string) (*types.TargetConfig, bool) {
 	t.Helper()
-	v, ok, err := tm.store.Config.Get("targets", name)
+	v, ok, err := tm.store.Config.Get(context.Background(), "targets", name)
 	if err != nil {
 		t.Fatalf("get target %q: %v", name, err)
 	}
@@ -155,7 +155,7 @@ func TestStartLoader_storesCopyOfLoaderConfig(t *testing.T) {
 	flush(t, ch)
 
 	// Same in-place edit as PATCH /api/v1/config/targets/{name}/subscriptions.
-	_, err := tm.store.Config.SetFn("targets", "r1", func(v any) (any, error) {
+	_, err := tm.store.Config.SetFn(context.Background(), "targets", "r1", func(v any) (any, error) {
 		tc := v.(*types.TargetConfig)
 		tc.Subscriptions = []string{"other"}
 		return tc, nil

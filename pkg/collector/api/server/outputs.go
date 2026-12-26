@@ -17,7 +17,7 @@ func (s *Server) handleConfigOutputsGet(w http.ResponseWriter, r *http.Request) 
 	vars := mux.Vars(r)
 	id := vars["id"]
 	if id == "" {
-		outputs, err := s.store.Config.List("outputs")
+		outputs, err := s.store.Config.List(r.Context(), "outputs")
 		if err != nil {
 			w.WriteHeader(http.StatusInternalServerError)
 			json.NewEncoder(w).Encode(APIErrors{Errors: []string{err.Error()}})
@@ -30,7 +30,7 @@ func (s *Server) handleConfigOutputsGet(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 	} else {
-		output, ok, err := s.store.Config.Get("outputs", id)
+		output, ok, err := s.store.Config.Get(r.Context(), "outputs", id)
 		if err != nil {
 			w.WriteHeader(http.StatusInternalServerError)
 			json.NewEncoder(w).Encode(APIErrors{Errors: []string{err.Error()}})
@@ -118,7 +118,7 @@ func (s *Server) handleConfigOutputsPost(w http.ResponseWriter, r *http.Request)
 	evps, ok := cfg["event-processors"].([]string)
 	if ok {
 		for _, ep := range evps {
-			_, ok, err := s.store.Config.Get("processors", ep)
+			_, ok, err := s.store.Config.Get(r.Context(), "processors", ep)
 			if err != nil {
 				w.WriteHeader(http.StatusInternalServerError)
 				json.NewEncoder(w).Encode(APIErrors{Errors: []string{err.Error()}})
@@ -131,7 +131,7 @@ func (s *Server) handleConfigOutputsPost(w http.ResponseWriter, r *http.Request)
 			}
 		}
 	}
-	_, err = s.store.Config.Set("outputs", outputName, cfg)
+	_, err = s.store.Config.Set(r.Context(), "outputs", outputName, cfg)
 	if err != nil {
 		w.WriteHeader(http.StatusInternalServerError)
 		json.NewEncoder(w).Encode(APIErrors{Errors: []string{err.Error()}})

@@ -47,11 +47,11 @@ func newCollectorOutputsListCmd(gApp *app.App) *cobra.Command {
 		Aliases: []string{"ls"},
 		Short:   "list outputs",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			apiURL, err := getAPIServerURL(gApp.Store)
+			apiURL, err := getAPIServerURL(cmd.Context(), gApp.Store)
 			if err != nil {
 				return err
 			}
-			client, err := getAPIServerClient(gApp.Store)
+			client, err := getAPIServerClient(cmd.Context(), gApp.Store)
 			if err != nil {
 				return err
 			}
@@ -122,11 +122,11 @@ func newCollectorOutputsGetCmd(gApp *app.App) *cobra.Command {
 			if name == "" {
 				return fmt.Errorf("output name is required")
 			}
-			apiURL, err := getAPIServerURL(gApp.Store)
+			apiURL, err := getAPIServerURL(cmd.Context(), gApp.Store)
 			if err != nil {
 				return err
 			}
-			client, err := getAPIServerClient(gApp.Store)
+			client, err := getAPIServerClient(cmd.Context(), gApp.Store)
 			if err != nil {
 				return err
 			}
@@ -199,11 +199,11 @@ func newCollectorOutputsSetCmd(gApp *app.App) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			client, err := getAPIServerClient(gApp.Store)
+			client, err := getAPIServerClient(cmd.Context(), gApp.Store)
 			if err != nil {
 				return err
 			}
-			apiURL, err := getAPIServerURL(gApp.Store)
+			apiURL, err := getAPIServerURL(cmd.Context(), gApp.Store)
 			if err != nil {
 				return err
 			}
@@ -240,11 +240,11 @@ func newCollectorOutputsDeleteCmd(gApp *app.App) *cobra.Command {
 			if name == "" {
 				return fmt.Errorf("output name is required")
 			}
-			apiURL, err := getAPIServerURL(gApp.Store)
+			apiURL, err := getAPIServerURL(cmd.Context(), gApp.Store)
 			if err != nil {
 				return err
 			}
-			client, err := getAPIServerClient(gApp.Store)
+			client, err := getAPIServerClient(cmd.Context(), gApp.Store)
 			if err != nil {
 				return err
 			}

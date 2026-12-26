@@ -2,6 +2,7 @@ package apiserver
 
 import (
 	"compress/gzip"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -54,7 +55,7 @@ func (s *Server) handleConfigApply(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(APIErrors{Errors: []string{"validate error: " + err.Error()}})
 		return
 	}
-	if err := s.applyConfig(req); err != nil {
+	if err := s.applyConfig(r.Context(), req); err != nil {
 		w.WriteHeader(http.StatusInternalServerError)
 		json.NewEncoder(w).Encode(APIErrors{Errors: []string{err.Error()}})
 		return
@@ -128,10 +129,10 @@ type configChange struct {
 	before, after any
 }
 
-func (c configChange) write(store zstore.ReadWriter[any]) error {
+func (c configChange) write(ctx context.Context, store zstore.ReadWriter[any]) error {
 	// Discovery can change a target outside the HTTP API. Check both the
 	// forward and rollback paths before replacing a newer value.
-	current, exists, err := store.Get(c.kind, c.name)
+	current, exists, err := store.Get(ctx, c.kind, c.name)
 	if err != nil {
 		return err
 	}
@@ -139,9 +140,9 @@ func (c configChange) write(store zstore.ReadWriter[any]) error {
 		return errors.New("configuration changed concurrently")
 	}
 	if c.after == nil {
-		_, _, err = store.Delete(c.kind, c.name)
+		_, _, err = store.Delete(ctx, c.kind, c.name)
 	} else {
-		_, err = store.Set(c.kind, c.name, c.after)
+		_, err = store.Set(ctx, c.kind, c.name, c.after)
 	}
 	return err
 }
@@ -167,11 +168,11 @@ func planSection[T any](plan *applyPlan, kind string, old map[string]any, desire
 	}
 }
 
-func (s *Server) applyConfig(req *ConfigApplyRequest) error {
+func (s *Server) applyConfig(ctx context.Context, req *ConfigApplyRequest) error {
 	s.applyLock.Lock()
 	defer s.applyLock.Unlock()
 	store := s.store.Config
-	old, err := store.GetAll()
+	old, err := store.GetAll(ctx)
 	if err != nil {
 		return fmt.Errorf("read current configuration: %w", err)
 	}
@@ -187,13 +188,16 @@ func (s *Server) applyConfig(req *ConfigApplyRequest) error {
 	slices.Reverse(plan.deletions)
 	changes := append(plan.writes, plan.deletions...)
 	for i, c := range changes {
-		if err := c.write(store); err != nil {
+		if err := c.write(ctx, store); err != nil {
 			result := fmt.Errorf("apply %s %q: %w", c.kind, c.name, err)
 			// The store has no transaction primitive. Undo successful changes
 			// in reverse order and report every conflict or restoration error.
+			// The rollback must not be cut short by a cancelled request, or a
+			// client that disconnects mid-apply leaves the config half applied.
+			rollbackCtx := context.WithoutCancel(ctx)
 			for _, done := range slices.Backward(changes[:i]) {
 				done.before, done.after = done.after, done.before
-				if err := done.write(store); err != nil {
+				if err := done.write(rollbackCtx, store); err != nil {
 					result = errors.Join(result, fmt.Errorf("rollback %s %q: %w", done.kind, done.name, err))
 				}
 			}

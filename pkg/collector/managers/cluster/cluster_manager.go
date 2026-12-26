@@ -78,7 +78,7 @@ func (c *ClusterManager) Start(ctx context.Context, locker lockers.Locker, wg *s
 	c.cfn = cfn
 	c.wg = wg
 	//get clustring config from store
-	clusteringConfig, ok, err := c.store.Config.Get("clustering", "clustering")
+	clusteringConfig, ok, err := c.store.Config.Get(ctx, "clustering", "clustering")
 	if err != nil {
 		return err
 	}
@@ -100,7 +100,7 @@ func (c *ClusterManager) Start(ctx context.Context, locker lockers.Locker, wg *s
 		return fmt.Errorf("failed to create cluster API client: %w", err)
 	}
 
-	apiConfig, ok, err := c.store.Config.Get("api-server", "api-server")
+	apiConfig, ok, err := c.store.Config.Get(ctx, "api-server", "api-server")
 	if err != nil {
 		return err
 	}
@@ -289,11 +289,10 @@ func (c *ClusterManager) runLeader(ctx context.Context) error {
 	defer cancelMembers()
 
 	// watch targets
-	targetsCh, cancelTargets, err := c.store.Config.Watch("targets") // no initial replay
+	targetsCh, err := c.store.Config.Watch(ctx, "targets", collstore.WatchBufferOption()) // no initial replay
 	if err != nil {
 		return fmt.Errorf("failed to watch targets: %w", err)
 	}
-	defer cancelTargets()
 
 	// ticker for periodic reconciliation of target assignments
 	targetsWatchTicker := time.NewTicker(c.clusteringConfig.TargetsWatchTimer)
@@ -327,9 +326,17 @@ func (c *ClusterManager) runLeader(ctx context.Context) error {
 			c.members = members
 			c.mm.Unlock()
 		case targets, ok := <-targetsCh:
-			if !ok {
-				c.logger.Warn("targets watcher closed")
-				return nil
+			if !ok || targets.EventType == store.EventTypeError {
+				if ctx.Err() != nil {
+					return nil
+				}
+				c.logger.Error("targets watch ended, restarting", "error", watchEventErr(targets, ok))
+				var err error
+				targetsCh, err = c.store.Config.Watch(ctx, "targets", collstore.WatchBufferOption())
+				if err != nil {
+					return fmt.Errorf("failed to restart targets watch: %w", err)
+				}
+				continue
 			}
 			c.logger.Info("targets update", "targets", targets)
 			switch targets.EventType {
@@ -383,7 +390,7 @@ func (c *ClusterManager) snapshotMembers() map[string]*Member {
 
 func (c *ClusterManager) reconcileAssignments(ctx context.Context, members map[string]*Member) error {
 	// 1. List all known targets
-	targets, err := c.store.Config.Keys("targets")
+	targets, err := c.store.Config.Keys(ctx, "targets")
 	if err != nil {
 		return err
 	}
@@ -763,4 +770,14 @@ func (c *ClusterManager) asyncVerifyLock(ctx context.Context, target, expectHold
 			}
 		}
 	}()
+}
+
+func watchEventErr(ev *store.Event[any], ok bool) error {
+	if !ok {
+		return store.ErrClosed
+	}
+	if ev != nil && ev.Err != nil {
+		return ev.Err
+	}
+	return store.ErrWatchOverflow
 }

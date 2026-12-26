@@ -609,7 +609,7 @@ func TestUpdate_eventProcessorNotFound(t *testing.T) {
 
 func TestUpdateProcessor_success(t *testing.T) {
 	st := memStore()
-	_, err := st.Set("processors", "p1", map[string]any{
+	_, err := st.Set(context.Background(), "processors", "p1", map[string]any{
 		"event-merge": map[string]any{},
 	})
 	require.NoError(t, err)
@@ -631,7 +631,7 @@ func TestUpdateProcessor_success(t *testing.T) {
 
 func TestUpdateProcessor_invalidProcessorConfig(t *testing.T) {
 	st := memStore()
-	_, serr := st.Set("processors", "p1", map[string]any{
+	_, serr := st.Set(context.Background(), "processors", "p1", map[string]any{
 		"event-merge": map[string]any{},
 	})
 	require.NoError(t, serr)

@@ -45,7 +45,7 @@ func newTestServer(t *testing.T, ctx context.Context) (*Server, *collstore.Store
 
 func seedTarget(t *testing.T, st *collstore.Store, name, address string) {
 	t.Helper()
-	_, err := st.Config.Set("targets", name, &types.TargetConfig{
+	_, err := st.Config.Set(context.Background(), "targets", name, &types.TargetConfig{
 		Name:     name,
 		Address:  address,
 		Insecure: pointer(true),
@@ -78,7 +78,7 @@ func TestStart_TypedNilConfig(t *testing.T) {
 	defer cancel()
 	s, st := newTestServer(t, ctx)
 	var nilCfg *config.GNMIServer
-	if _, err := st.Config.Set("gnmi-server", "gnmi-server", nilCfg); err != nil {
+	if _, err := st.Config.Set(context.Background(), "gnmi-server", "gnmi-server", nilCfg); err != nil {
 		t.Fatalf("seed gnmi-server: %v", err)
 	}
 	wg := new(sync.WaitGroup)
@@ -133,7 +133,7 @@ func TestSelectTargets_TunnelTargetNotConnected(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	s, st := newTestServer(t, ctx)
-	if _, err := st.Config.Set("targets", "tun1", &types.TargetConfig{
+	if _, err := st.Config.Set(context.Background(), "targets", "tun1", &types.TargetConfig{
 		Name:             "tun1",
 		Address:          "tun1",
 		TunnelTargetType: "GNMI_GNOI",
@@ -156,7 +156,7 @@ func TestInternalGet(t *testing.T) {
 	seedTarget(t, st, "router2", "10.0.0.2:57400")
 	// seeded without the Name field set, like configs loaded from file:
 	// the store key must be used as the subscription name.
-	if _, err := st.Config.Set("subscriptions", "sub1", &types.SubscriptionConfig{
+	if _, err := st.Config.Set(context.Background(), "subscriptions", "sub1", &types.SubscriptionConfig{
 		Paths: []string{"/interfaces"},
 	}); err != nil {
 		t.Fatalf("seed subscription: %v", err)
@@ -254,7 +254,7 @@ func TestServer_EndToEnd(t *testing.T) {
 	seedTarget(t, st, "router1", "10.0.0.1:57400")
 
 	addr := freeAddr(t)
-	if _, err := st.Config.Set("gnmi-server", "gnmi-server", &config.GNMIServer{
+	if _, err := st.Config.Set(context.Background(), "gnmi-server", "gnmi-server", &config.GNMIServer{
 		Address: addr,
 	}); err != nil {
 		t.Fatalf("seed gnmi-server config: %v", err)
@@ -433,7 +433,7 @@ func TestServer_ReadOnlyDisabled(t *testing.T) {
 	s, st := newTestServer(t, ctx)
 
 	addr := freeAddr(t)
-	if _, err := st.Config.Set("gnmi-server", "gnmi-server", &config.GNMIServer{
+	if _, err := st.Config.Set(context.Background(), "gnmi-server", "gnmi-server", &config.GNMIServer{
 		Address:  addr,
 		ReadOnly: pointer(false),
 	}); err != nil {

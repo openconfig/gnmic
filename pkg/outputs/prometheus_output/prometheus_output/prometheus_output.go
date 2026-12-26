@@ -137,7 +137,7 @@ func (p *prometheusOutput) String() string {
 }
 
 func (p *prometheusOutput) buildEventProcessors(cfg *config) ([]formatters.EventProcessor, error) {
-	tcs, ps, acts, err := gutils.GetConfigMaps(p.store)
+	tcs, ps, acts, err := gutils.GetConfigMaps(context.Background(), p.store)
 	if err != nil {
 		return nil, err
 	}

@@ -42,7 +42,7 @@ func (s *Server) requireClustering(next http.Handler) http.Handler {
 
 func (s *Server) handleClusteringGet(w http.ResponseWriter, r *http.Request) {
 	// clusteringResponse
-	clusteringCfg, ok, err := s.store.Config.Get("clustering", "clustering")
+	clusteringCfg, ok, err := s.store.Config.Get(r.Context(), "clustering", "clustering")
 	if err != nil {
 		w.WriteHeader(http.StatusInternalServerError)
 		json.NewEncoder(w).Encode(APIErrors{Errors: []string{err.Error()}})
@@ -132,7 +132,7 @@ func (s *Server) handleClusterRebalance(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) handleClusteringLeaderGet(w http.ResponseWriter, r *http.Request) {
-	clusteringCfg, ok, err := s.store.Config.Get("clustering", "clustering")
+	clusteringCfg, ok, err := s.store.Config.Get(r.Context(), "clustering", "clustering")
 	if err != nil {
 		w.WriteHeader(http.StatusInternalServerError)
 		_ = json.NewEncoder(w).Encode(APIErrors{Errors: []string{err.Error()}})
@@ -221,7 +221,7 @@ func (s *Server) handleClusteringLeaderDelete(w http.ResponseWriter, r *http.Req
 
 func (s *Server) handleClusteringMembersGet(w http.ResponseWriter, r *http.Request) {
 	// clusteringResponse
-	clusteringCfg, ok, err := s.store.Config.Get("clustering", "clustering")
+	clusteringCfg, ok, err := s.store.Config.Get(r.Context(), "clustering", "clustering")
 	if err != nil {
 		w.WriteHeader(http.StatusInternalServerError)
 		_ = json.NewEncoder(w).Encode(APIErrors{Errors: []string{err.Error()}})
@@ -356,7 +356,7 @@ func (s *Server) handleClusterMove(w http.ResponseWriter, r *http.Request) {
 
 // //
 func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
-	res, err := s.store.Config.GetAll()
+	res, err := s.store.Config.GetAll(r.Context())
 	if err != nil {
 		w.WriteHeader(http.StatusInternalServerError)
 		_ = json.NewEncoder(w).Encode(APIErrors{Errors: []string{err.Error()}})

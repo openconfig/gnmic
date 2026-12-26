@@ -75,29 +75,25 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 
 	// set up watches.
 	var configCh <-chan *store.Event[any]
-	var configCancel func()
 	var stateCh <-chan *store.Event[any]
-	var stateCancel func()
 
 	if storeFilter == "config" || storeFilter == "all" {
 		var err error
-		configCh, configCancel, err = s.store.Config.Watch(kind, store.WithInitialReplay[any]())
+		configCh, err = s.store.Config.Watch(r.Context(), kind, store.WithInitialReplay[any](), collstore.WatchBufferOption())
 		if err != nil {
 			w.WriteHeader(http.StatusInternalServerError)
 			json.NewEncoder(w).Encode(APIErrors{Errors: []string{err.Error()}})
 			return
 		}
-		defer configCancel()
 	}
 	if storeFilter == "state" || storeFilter == "all" {
 		var err error
-		stateCh, stateCancel, err = s.store.State.Watch(kind, store.WithInitialReplay[any]())
+		stateCh, err = s.store.State.Watch(r.Context(), kind, store.WithInitialReplay[any](), collstore.WatchBufferOption())
 		if err != nil {
 			w.WriteHeader(http.StatusInternalServerError)
 			json.NewEncoder(w).Encode(APIErrors{Errors: []string{err.Error()}})
 			return
 		}
-		defer stateCancel()
 	}
 
 	// set SSE headers.
@@ -120,13 +116,13 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 			fmt.Fprintf(w, ": keepalive\n\n")
 			flusher.Flush()
 		case ev, ok := <-configCh:
-			if !ok {
+			if !ok || ev.EventType == store.EventTypeError {
 				configCh = nil
 				continue
 			}
 			s.sendSSEEvent(w, flusher, "config", ev)
 		case ev, ok := <-stateCh:
-			if !ok {
+			if !ok || ev.EventType == store.EventTypeError {
 				stateCh = nil
 				continue
 			}

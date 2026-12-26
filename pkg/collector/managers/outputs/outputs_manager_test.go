@@ -117,7 +117,7 @@ func TestOutputsManager_createAndDeleteViaStore(t *testing.T) {
 	}
 
 	cfg := map[string]any{"type": "mock"}
-	if _, err := st.Config.Set("outputs", "out1", cfg); err != nil {
+	if _, err := st.Config.Set(context.Background(), "outputs", "out1", cfg); err != nil {
 		t.Fatalf("set output: %v", err)
 	}
 	waitForOutputState(t, mgr, "out1", collstore.StateRunning)
@@ -135,7 +135,7 @@ func TestOutputsManager_createAndDeleteViaStore(t *testing.T) {
 		t.Fatalf("initCount = %d, want 1", impl.initCount)
 	}
 
-	if _, _, err := st.Config.Delete("outputs", "out1"); err != nil {
+	if _, _, err := st.Config.Delete(context.Background(), "outputs", "out1"); err != nil {
 		t.Fatalf("delete output config: %v", err)
 	}
 
@@ -199,7 +199,7 @@ func TestOutputsManager_clusterNameFromStore(t *testing.T) {
 	mgr, st, _, cancel := newOutputsTestManager(t)
 	defer cancel()
 
-	if _, err := st.Config.Set("clustering", "clustering", &config.Clustering{
+	if _, err := st.Config.Set(context.Background(), "clustering", "clustering", &config.Clustering{
 		ClusterName:  "prod",
 		InstanceName: "node1",
 	}); err != nil {

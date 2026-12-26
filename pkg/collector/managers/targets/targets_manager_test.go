@@ -32,10 +32,10 @@ func TestCompareOutputs_doesNotMutateConfig(t *testing.T) {
 	defer cfgStore.Close()
 	st := collstore.NewStore(cfgStore)
 
-	if _, err := cfgStore.Set("outputs", "prom", map[string]any{"type": "prometheus"}); err != nil {
+	if _, err := cfgStore.Set(context.Background(), "outputs", "prom", map[string]any{"type": "prometheus"}); err != nil {
 		t.Fatalf("seed prom output: %v", err)
 	}
-	if _, err := cfgStore.Set("outputs", "kafka", map[string]any{"type": "kafka"}); err != nil {
+	if _, err := cfgStore.Set(context.Background(), "outputs", "kafka", map[string]any{"type": "kafka"}); err != nil {
 		t.Fatalf("seed kafka output: %v", err)
 	}
 
@@ -68,7 +68,7 @@ func TestCompareSubscriptions_emptyMeansAll(t *testing.T) {
 	st := collstore.NewStore(cfgStore)
 
 	for _, name := range []string{"sub-a", "sub-b"} {
-		if _, err := cfgStore.Set("subscriptions", name, &types.SubscriptionConfig{Name: name}); err != nil {
+		if _, err := cfgStore.Set(context.Background(), "subscriptions", name, &types.SubscriptionConfig{Name: name}); err != nil {
 			t.Fatalf("seed %s: %v", name, err)
 		}
 	}

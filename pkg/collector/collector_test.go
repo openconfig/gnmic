@@ -32,7 +32,7 @@ func TestCollector_getLocker(t *testing.T) {
 		{
 			name: "malformed clustering type",
 			setup: func(cfg zstore.Store[any]) error {
-				_, err := cfg.Set("clustering", "clustering", "not-a-struct")
+				_, err := cfg.Set(context.Background(), "clustering", "clustering", "not-a-struct")
 				return err
 			},
 			wantErrSub: "malformed clustering config",
@@ -41,7 +41,7 @@ func TestCollector_getLocker(t *testing.T) {
 			name: "nil clustering pointer",
 			setup: func(cfg zstore.Store[any]) error {
 				var cl *config.Clustering
-				_, err := cfg.Set("clustering", "clustering", cl)
+				_, err := cfg.Set(context.Background(), "clustering", "clustering", cl)
 				return err
 			},
 		},
@@ -51,7 +51,7 @@ func TestCollector_getLocker(t *testing.T) {
 				cl := &config.Clustering{
 					Locker: map[string]any{"address": "127.0.0.1:8500"},
 				}
-				_, err := cfg.Set("clustering", "clustering", cl)
+				_, err := cfg.Set(context.Background(), "clustering", "clustering", cl)
 				return err
 			},
 			wantErrSub: "missing locker type field",
@@ -62,7 +62,7 @@ func TestCollector_getLocker(t *testing.T) {
 				cl := &config.Clustering{
 					Locker: map[string]any{"type": "no-such-locker"},
 				}
-				_, err := cfg.Set("clustering", "clustering", cl)
+				_, err := cfg.Set(context.Background(), "clustering", "clustering", cl)
 				return err
 			},
 			wantErrSub: `unknown locker type "no-such-locker"`,

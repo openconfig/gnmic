@@ -48,30 +48,42 @@ func NewInputsManager(ctx context.Context, store *collstore.Store, pipeline chan
 func (mgr *InputsManager) Start(wg *sync.WaitGroup) error {
 	mgr.logger = logging.NewLogger(mgr.store.Config, "component", "inputs-manager")
 	mgr.logger.Info("starting inputs manager")
-	inputsCh, inputsCancel, err := mgr.store.Config.Watch("inputs",
-		store.WithInitialReplay[any]())
+	watchCtx, watchCancel := context.WithCancel(mgr.ctx)
+	inputsCh, err := mgr.store.Config.Watch(watchCtx, "inputs",
+		store.WithInitialReplay[any](), collstore.WatchBufferOption())
 	if err != nil {
+		watchCancel()
 		return err
 	}
 
 	// watch processors config changes (update only)
-	procsCh, processorsCancel, err := mgr.store.Config.Watch("processors",
-		store.WithEventTypes[any](store.EventTypeUpdate))
+	procsCh, err := mgr.store.Config.Watch(watchCtx, "processors",
+		store.WithEventTypes[any](store.EventTypeUpdate), collstore.WatchBufferOption())
 	if err != nil {
+		watchCancel()
 		return err
 	}
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		defer inputsCancel()
-		defer processorsCancel()
+		defer watchCancel()
 		for {
 			select {
 			case <-mgr.ctx.Done():
 				return
 			case ev, ok := <-inputsCh:
-				if !ok {
-					return
+				if !ok || ev.EventType == store.EventTypeError {
+					if watchCtx.Err() != nil {
+						return
+					}
+					mgr.logger.Error("inputs watch ended, restarting", "error", watchEventErr(ev, ok))
+					var err error
+					inputsCh, err = mgr.store.Config.Watch(watchCtx, "inputs", store.WithInitialReplay[any](), collstore.WatchBufferOption())
+					if err != nil {
+						mgr.logger.Error("failed to restart inputs watch", "error", err)
+						return
+					}
+					continue
 				}
 				mgr.logger.Info("got input event", "event", ev)
 				cfg, ok := ev.Object.(map[string]any)
@@ -89,8 +101,18 @@ func (mgr *InputsManager) Start(wg *sync.WaitGroup) error {
 					mgr.DeleteInput(ev.Name)
 				}
 			case ev, ok := <-procsCh:
-				if !ok {
-					return
+				if !ok || ev.EventType == store.EventTypeError {
+					if watchCtx.Err() != nil {
+						return
+					}
+					mgr.logger.Error("processors watch ended, restarting", "error", watchEventErr(ev, ok))
+					var err error
+					procsCh, err = mgr.store.Config.Watch(watchCtx, "processors", store.WithEventTypes[any](store.EventTypeUpdate), collstore.WatchBufferOption())
+					if err != nil {
+						mgr.logger.Error("failed to restart processors watch", "error", err)
+						return
+					}
+					continue
 				}
 				cfg, ok := ev.Object.(map[string]any)
 				if !ok {
@@ -189,9 +211,9 @@ func (mgr *InputsManager) DeleteInput(name string) error {
 		mgr.untrackProcessorsInUse(name, procs)
 		mgr.setInputState(name, collstore.StateStopped, "")
 		delete(mgr.inputs, name)
-		mgr.store.Config.Delete("inputs", name)
+		mgr.store.Config.Delete(mgr.storeCtx(), "inputs", name)
 	}
-	mgr.store.State.Delete(collstore.KindInputs, name)
+	mgr.store.State.Delete(mgr.storeCtx(), collstore.KindInputs, name)
 	return nil
 }
 
@@ -275,12 +297,12 @@ func (mgr *InputsManager) setInputState(name, state, failedReason string) {
 			LastUpdated:   time.Now(),
 		},
 	}
-	mgr.store.State.Set(collstore.KindInputs, name, is)
+	mgr.store.State.Set(mgr.storeCtx(), collstore.KindInputs, name, is)
 }
 
 // GetInputState returns the runtime state of an input from the state store.
 func (mgr *InputsManager) GetInputState(name string) *collstore.InputState {
-	v, ok, err := mgr.store.State.Get(collstore.KindInputs, name)
+	v, ok, err := mgr.store.State.Get(mgr.storeCtx(), collstore.KindInputs, name)
 	if err != nil || !ok {
 		return nil
 	}
@@ -294,11 +316,28 @@ func (mgr *InputsManager) GetInputState(name string) *collstore.InputState {
 // ListInputStates returns all input states from the state store.
 func (mgr *InputsManager) ListInputStates() []*collstore.InputState {
 	states := make([]*collstore.InputState, 0)
-	mgr.store.State.List(collstore.KindInputs, func(name string, v any) bool {
+	mgr.store.State.List(mgr.storeCtx(), collstore.KindInputs, func(name string, v any) bool {
 		if is, ok := v.(*collstore.InputState); ok {
 			states = append(states, is)
 		}
 		return false
 	})
 	return states
+}
+
+func (mgr *InputsManager) storeCtx() context.Context {
+	if mgr.ctx != nil {
+		return mgr.ctx
+	}
+	return context.Background()
+}
+
+func watchEventErr(ev *store.Event[any], ok bool) error {
+	if !ok {
+		return store.ErrClosed
+	}
+	if ev != nil && ev.Err != nil {
+		return ev.Err
+	}
+	return store.ErrWatchOverflow
 }

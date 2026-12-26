@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/openconfig/gnmic/pkg/inputs"
 	collstore "github.com/openconfig/gnmic/pkg/collector/store"
+	"github.com/openconfig/gnmic/pkg/inputs"
 	"github.com/openconfig/gnmic/pkg/pipeline"
 	"github.com/zestor-dev/zestor/store"
 	"github.com/zestor-dev/zestor/store/gomap"
@@ -83,7 +83,7 @@ func TestInputsManager_createAndDeleteViaStore(t *testing.T) {
 	}
 
 	cfg := map[string]any{"type": "mock"}
-	if _, err := st.Config.Set("inputs", "in1", cfg); err != nil {
+	if _, err := st.Config.Set(context.Background(), "inputs", "in1", cfg); err != nil {
 		t.Fatalf("set input: %v", err)
 	}
 	waitForInputState(t, mgr, "in1", collstore.StateRunning)
@@ -101,7 +101,7 @@ func TestInputsManager_createAndDeleteViaStore(t *testing.T) {
 		t.Fatalf("startCount = %d, want 1", impl.startCount)
 	}
 
-	if _, _, err := st.Config.Delete("inputs", "in1"); err != nil {
+	if _, _, err := st.Config.Delete(context.Background(), "inputs", "in1"); err != nil {
 		t.Fatalf("delete input config: %v", err)
 	}
 

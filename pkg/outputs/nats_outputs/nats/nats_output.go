@@ -122,7 +122,7 @@ func (n *NatsOutput) String() string {
 }
 
 func (n *NatsOutput) buildEventProcessors(logger *slog.Logger, eventProcessors []string) ([]formatters.EventProcessor, error) {
-	tcs, ps, acts, err := gutils.GetConfigMaps(n.store)
+	tcs, ps, acts, err := gutils.GetConfigMaps(context.Background(), n.store)
 	if err != nil {
 		return nil, err
 	}

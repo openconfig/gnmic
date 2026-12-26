@@ -41,11 +41,11 @@ func newCollectorProcessorsListCmd(gApp *app.App) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			apiURL, err := getAPIServerURL(gApp.Store)
+			apiURL, err := getAPIServerURL(cmd.Context(), gApp.Store)
 			if err != nil {
 				return err
 			}
-			client, err := getAPIServerClient(gApp.Store)
+			client, err := getAPIServerClient(cmd.Context(), gApp.Store)
 			if err != nil {
 				return err
 			}
@@ -109,11 +109,11 @@ func newCollectorProcessorsGetCmd(gApp *app.App) *cobra.Command {
 			if name == "" {
 				return fmt.Errorf("processor name is required")
 			}
-			apiURL, err := getAPIServerURL(gApp.Store)
+			apiURL, err := getAPIServerURL(cmd.Context(), gApp.Store)
 			if err != nil {
 				return err
 			}
-			client, err := getAPIServerClient(gApp.Store)
+			client, err := getAPIServerClient(cmd.Context(), gApp.Store)
 			if err != nil {
 				return err
 			}

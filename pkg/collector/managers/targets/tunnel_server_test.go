@@ -1,6 +1,7 @@
 package targets_manager
 
 import (
+	"context"
 	"log/slog"
 	"testing"
 
@@ -22,7 +23,7 @@ func TestGetTunnelTargetMatch(t *testing.T) {
 	s := gomap.NewMemStore[any](store.StoreOptions[any]{})
 	defer s.Close()
 
-	if _, err := s.Set("global-flags", "global-flags", config.GlobalFlags{}); err != nil {
+	if _, err := s.Set(context.Background(), "global-flags", "global-flags", config.GlobalFlags{}); err != nil {
 		t.Fatalf("failed to seed global-flags: %v", err)
 	}
 
@@ -31,7 +32,7 @@ func TestGetTunnelTargetMatch(t *testing.T) {
 		Type:   "GNMI_GNOI",
 		Config: types.TargetConfig{},
 	}
-	if _, err := s.Set("tunnel-target-matches", "tunnel-policy", match); err != nil {
+	if _, err := s.Set(context.Background(), "tunnel-target-matches", "tunnel-policy", match); err != nil {
 		t.Fatalf("failed to seed tunnel-target-matches: %v", err)
 	}
 
@@ -57,7 +58,7 @@ func TestReconcileConnectedTargets_deletesUnmatchedTarget(t *testing.T) {
 	s := gomap.NewMemStore[any](store.StoreOptions[any]{})
 	defer s.Close()
 
-	if _, err := s.Set("global-flags", "global-flags", config.GlobalFlags{}); err != nil {
+	if _, err := s.Set(context.Background(), "global-flags", "global-flags", config.GlobalFlags{}); err != nil {
 		t.Fatalf("seed global-flags: %v", err)
 	}
 
@@ -68,7 +69,7 @@ func TestReconcileConnectedTargets_deletesUnmatchedTarget(t *testing.T) {
 			Subscriptions: []string{"ifaces"},
 		},
 	}
-	if _, err := s.Set("tunnel-target-matches", "policy", match); err != nil {
+	if _, err := s.Set(context.Background(), "tunnel-target-matches", "policy", match); err != nil {
 		t.Fatalf("seed match: %v", err)
 	}
 
@@ -77,7 +78,7 @@ func TestReconcileConnectedTargets_deletesUnmatchedTarget(t *testing.T) {
 		TunnelTargetType: "GNMI_GNOI",
 		Subscriptions:    []string{"ifaces"},
 	}
-	if _, err := s.Set("targets", "srl1", tc); err != nil {
+	if _, err := s.Set(context.Background(), "targets", "srl1", tc); err != nil {
 		t.Fatalf("seed target: %v", err)
 	}
 
@@ -89,12 +90,12 @@ func TestReconcileConnectedTargets_deletesUnmatchedTarget(t *testing.T) {
 		},
 	}
 
-	if _, _, err := s.Delete("tunnel-target-matches", "policy"); err != nil {
+	if _, _, err := s.Delete(context.Background(), "tunnel-target-matches", "policy"); err != nil {
 		t.Fatalf("delete match: %v", err)
 	}
 	ts.reconcileConnectedTargets()
 
-	if _, ok, err := s.Get("targets", "srl1"); err != nil {
+	if _, ok, err := s.Get(context.Background(), "targets", "srl1"); err != nil {
 		t.Fatalf("get target: %v", err)
 	} else if ok {
 		t.Fatal("expected tunnel target config deleted after match rule removed")
@@ -105,7 +106,7 @@ func TestReconcileConnectedTargets_upsertsMatchedTarget(t *testing.T) {
 	s := gomap.NewMemStore[any](store.StoreOptions[any]{})
 	defer s.Close()
 
-	if _, err := s.Set("global-flags", "global-flags", config.GlobalFlags{}); err != nil {
+	if _, err := s.Set(context.Background(), "global-flags", "global-flags", config.GlobalFlags{}); err != nil {
 		t.Fatalf("seed global-flags: %v", err)
 	}
 
@@ -116,7 +117,7 @@ func TestReconcileConnectedTargets_upsertsMatchedTarget(t *testing.T) {
 			Subscriptions: []string{"ifaces"},
 		},
 	}
-	if _, err := s.Set("tunnel-target-matches", "policy", match); err != nil {
+	if _, err := s.Set(context.Background(), "tunnel-target-matches", "policy", match); err != nil {
 		t.Fatalf("seed match: %v", err)
 	}
 
@@ -129,7 +130,7 @@ func TestReconcileConnectedTargets_upsertsMatchedTarget(t *testing.T) {
 	}
 	ts.reconcileConnectedTargets()
 
-	got, ok, err := s.Get("targets", "srl1")
+	got, ok, err := s.Get(context.Background(), "targets", "srl1")
 	if err != nil {
 		t.Fatalf("get target: %v", err)
 	}
@@ -146,11 +147,11 @@ func TestAddTargetHandler_preservesOperatorTarget(t *testing.T) {
 	s := gomap.NewMemStore[any](store.StoreOptions[any]{})
 	defer s.Close()
 
-	if _, err := s.Set("global-flags", "global-flags", config.GlobalFlags{}); err != nil {
+	if _, err := s.Set(context.Background(), "global-flags", "global-flags", config.GlobalFlags{}); err != nil {
 		t.Fatalf("seed global-flags: %v", err)
 	}
 	user := "operator-static"
-	if _, err := s.Set("targets", "srl1", &types.TargetConfig{
+	if _, err := s.Set(context.Background(), "targets", "srl1", &types.TargetConfig{
 		Name:     "srl1",
 		Address:  "127.0.0.1:1",
 		Username: &user,
@@ -158,7 +159,7 @@ func TestAddTargetHandler_preservesOperatorTarget(t *testing.T) {
 		t.Fatalf("seed target: %v", err)
 	}
 	matchUser := "gnmic"
-	if _, err := s.Set("tunnel-target-matches", ".*", &config.TunnelTargetMatch{
+	if _, err := s.Set(context.Background(), "tunnel-target-matches", ".*", &config.TunnelTargetMatch{
 		ID:   ".*",
 		Type: ".*",
 		Config: types.TargetConfig{
@@ -178,7 +179,7 @@ func TestAddTargetHandler_preservesOperatorTarget(t *testing.T) {
 		t.Fatalf("add: %v", err)
 	}
 
-	got, ok, err := s.Get("targets", "srl1")
+	got, ok, err := s.Get(context.Background(), "targets", "srl1")
 	if err != nil || !ok {
 		t.Fatalf("get target: ok=%v err=%v", ok, err)
 	}
@@ -202,7 +203,7 @@ func TestDeleteTargetHandler_preservesOperatorTarget(t *testing.T) {
 	defer s.Close()
 
 	user := "operator-static"
-	if _, err := s.Set("targets", "srl1", &types.TargetConfig{
+	if _, err := s.Set(context.Background(), "targets", "srl1", &types.TargetConfig{
 		Name:     "srl1",
 		Address:  "127.0.0.1:1",
 		Username: &user,
@@ -221,7 +222,7 @@ func TestDeleteTargetHandler_preservesOperatorTarget(t *testing.T) {
 		t.Fatalf("delete: %v", err)
 	}
 
-	got, ok, err := s.Get("targets", "srl1")
+	got, ok, err := s.Get(context.Background(), "targets", "srl1")
 	if err != nil || !ok {
 		t.Fatalf("operator target deleted: ok=%v err=%v", ok, err)
 	}
@@ -235,11 +236,11 @@ func TestReconcileConnectedTargets_preservesOperatorTarget(t *testing.T) {
 	s := gomap.NewMemStore[any](store.StoreOptions[any]{})
 	defer s.Close()
 
-	if _, err := s.Set("global-flags", "global-flags", config.GlobalFlags{}); err != nil {
+	if _, err := s.Set(context.Background(), "global-flags", "global-flags", config.GlobalFlags{}); err != nil {
 		t.Fatalf("seed global-flags: %v", err)
 	}
 	user := "operator-static"
-	if _, err := s.Set("targets", "srl1", &types.TargetConfig{
+	if _, err := s.Set(context.Background(), "targets", "srl1", &types.TargetConfig{
 		Name:     "srl1",
 		Address:  "127.0.0.1:1",
 		Username: &user,
@@ -247,7 +248,7 @@ func TestReconcileConnectedTargets_preservesOperatorTarget(t *testing.T) {
 		t.Fatalf("seed target: %v", err)
 	}
 	matchUser := "gnmic"
-	if _, err := s.Set("tunnel-target-matches", ".*", &config.TunnelTargetMatch{
+	if _, err := s.Set(context.Background(), "tunnel-target-matches", ".*", &config.TunnelTargetMatch{
 		ID:   ".*",
 		Type: ".*",
 		Config: types.TargetConfig{
@@ -267,7 +268,7 @@ func TestReconcileConnectedTargets_preservesOperatorTarget(t *testing.T) {
 	}
 	ts.reconcileConnectedTargets()
 
-	got, ok, err := s.Get("targets", "srl1")
+	got, ok, err := s.Get(context.Background(), "targets", "srl1")
 	if err != nil || !ok {
 		t.Fatalf("get target: ok=%v err=%v", ok, err)
 	}
@@ -279,12 +280,12 @@ func TestReconcileConnectedTargets_preservesOperatorTarget(t *testing.T) {
 		t.Fatalf("username: %v", cfg.Username)
 	}
 
-	if _, _, err := s.Delete("tunnel-target-matches", ".*"); err != nil {
+	if _, _, err := s.Delete(context.Background(), "tunnel-target-matches", ".*"); err != nil {
 		t.Fatalf("delete match: %v", err)
 	}
 	ts.reconcileConnectedTargets()
 
-	if _, ok, err := s.Get("targets", "srl1"); err != nil || !ok {
+	if _, ok, err := s.Get(context.Background(), "targets", "srl1"); err != nil || !ok {
 		t.Fatalf("operator target deleted after match removal: ok=%v err=%v", ok, err)
 	}
 }

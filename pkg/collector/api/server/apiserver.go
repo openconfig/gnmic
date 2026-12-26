@@ -72,7 +72,7 @@ func (s *Server) Start(locker lockers.Locker, wg *sync.WaitGroup) error {
 	s.logger = logging.NewLogger(s.store.Config, "component", "api-server")
 	s.logger.Info("starting API server")
 
-	apiServer, ok, err := s.store.Config.Get("api-server", "api-server")
+	apiServer, ok, err := s.store.Config.Get(context.Background(), "api-server", "api-server")
 	if err != nil {
 		s.logger.Error("failed to get api-server config", "error", err)
 		return err
