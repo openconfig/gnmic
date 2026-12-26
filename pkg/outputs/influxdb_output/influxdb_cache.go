@@ -41,7 +41,9 @@ func (i *influxDBOutput) initCache(ctx context.Context, name string) error {
 
 func (i *influxDBOutput) stopCache() {
 	if i.cache() != nil {
-		i.readCache(context.Background())
+		ctx, cancel := context.WithTimeout(context.Background(), defaultWriteTimeout)
+		i.readCache(ctx)
+		cancel()
 	}
 	i.cacheMu.Lock()
 	ticker := i.cacheTicker

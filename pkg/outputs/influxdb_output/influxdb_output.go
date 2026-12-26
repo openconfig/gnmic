@@ -270,9 +270,11 @@ func (i *influxDBOutput) Init(ctx context.Context, name string, cfg map[string]i
 		// startup, but do not block on it: Init previously retried here
 		// forever, so gnmic never finished starting while influx was down.
 		// Recovery is the health check goroutine's job, matching Update().
-		if err := i.health(ctx); err != nil {
+		hctx, hcancel := context.WithTimeout(ctx, defaultWriteTimeout)
+		if err := i.health(hctx); err != nil {
 			i.logger.Warn("influxdb health probe failed at init (continuing)", "err", err)
 		}
+		hcancel()
 		hcCtx, hcCancel := context.WithCancel(ctx)
 		i.healthCancel = hcCancel
 		go i.healthCheck(hcCtx)
@@ -474,11 +476,12 @@ func (i *influxDBOutput) Update(ctx context.Context, cfg map[string]any) error {
 		if oldCancel != nil {
 			oldCancel()
 		}
+		workersStopped := true
 		if oldWG != nil {
-			i.waitWorkers(oldWG)
+			workersStopped = i.waitWorkers(oldWG)
 		}
-		if oldClientPtr != nil && *oldClientPtr != nil {
-			(*oldClientPtr).Close()
+		if workersStopped && oldClientPtr != nil && *oldClientPtr != nil {
+			i.closeClient(*oldClientPtr)
 		}
 	}
 
@@ -528,7 +531,9 @@ func (i *influxDBOutput) Update(ctx context.Context, cfg map[string]any) error {
 			i.healthCancel = nil
 		}
 		if newPeriod > 0 {
-			_ = i.health(ctx)
+			hctx, cancel := context.WithTimeout(ctx, defaultWriteTimeout)
+			_ = i.health(hctx)
+			cancel()
 			hcCtx, hcCancel := context.WithCancel(ctx)
 			i.healthCancel = hcCancel
 			go i.healthCheck(hcCtx)
@@ -672,6 +677,24 @@ func (i *influxDBOutput) enqueueEvent(ctx context.Context, resetChan *chan struc
 	}
 }
 
+func (i *influxDBOutput) closeClient(client influxdb2.Client) {
+	if client == nil {
+		return
+	}
+	done := make(chan struct{})
+	go func() {
+		client.Close()
+		close(done)
+	}()
+	timer := time.NewTimer(defaultWriteTimeout)
+	defer timer.Stop()
+	select {
+	case <-done:
+	case <-timer.C:
+		i.logger.Warn("timed out closing influx client")
+	}
+}
+
 func (i *influxDBOutput) waitWorkers(wg *sync.WaitGroup) bool {
 	done := make(chan struct{})
 	go func() {
@@ -730,7 +753,7 @@ func (i *influxDBOutput) Close() error {
 		if workersStopped {
 			clientPtr := i.client.Load()
 			if clientPtr != nil && *clientPtr != nil {
-				(*clientPtr).Close()
+				i.closeClient(*clientPtr)
 			}
 		}
 		i.logger.Info("closed")
@@ -769,7 +792,13 @@ func (i *influxDBOutput) health(ctx context.Context) error {
 			oldReset := i.reset.Load()
 			newResetChan := make(chan struct{})
 			i.reset.Store(&newResetChan)
-			close(*oldReset)
+			if oldReset != nil {
+				select {
+				case <-*oldReset:
+				default:
+					close(*oldReset)
+				}
+			}
 		}
 		return err
 	}

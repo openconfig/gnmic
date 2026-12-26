@@ -118,6 +118,7 @@ func TestInfluxDB_UpdateClientRebuildDoesNotHang(t *testing.T) {
 		time.Sleep(30 * time.Second)
 	}))
 	defer silent.Close()
+	defer silent.CloseClientConnections()
 
 	i := &influxDBOutput{}
 	cfg := map[string]any{
@@ -125,21 +126,75 @@ func TestInfluxDB_UpdateClientRebuildDoesNotHang(t *testing.T) {
 		"org":                 "o",
 		"bucket":              "b",
 		"token":               "t",
-		"health-check-period": "30s",
+		"health-check-period": "0",
 		"batch-size":          1,
-		"flush-timer":         "1h",
+		"flush-timer":         "20ms",
 	}
 	if err := i.Init(context.Background(), "influx-rebuild", cfg, outputs.WithConfigStore(memStore())); err != nil {
 		t.Fatal(err)
 	}
 	defer i.Close()
 
+	i.Write(context.Background(), influxSample("stuck"), outputs.Meta{"source": "r1", "subscription-name": "sub1"})
+	time.Sleep(50 * time.Millisecond)
+
 	cfg["token"] = "t2"
+	cfg["health-check-period"] = "30s"
 	done := make(chan error, 1)
 	go func() { done <- i.Update(context.Background(), cfg) }()
 	select {
 	case <-done:
 	case <-time.After(5 * time.Second):
 		t.Fatal("Update hung rebuilding the client against a silent server")
+	}
+}
+
+func TestInfluxDB_CloseAndUpdateWithCacheDuringOutage(t *testing.T) {
+	silent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(30 * time.Second)
+	}))
+	defer silent.Close()
+	defer silent.CloseClientConnections()
+
+	cfg := map[string]any{
+		"url":                 silent.URL,
+		"org":                 "o",
+		"bucket":              "b",
+		"token":               "t",
+		"health-check-period": "0",
+		"batch-size":          1,
+		"flush-timer":         "20ms",
+		"cache":               map[string]any{"type": "oc"},
+		"cache-flush-timer":   "20ms",
+	}
+	i := &influxDBOutput{}
+	if err := i.Init(context.Background(), "influx-cache-outage", cfg, outputs.WithConfigStore(memStore())); err != nil {
+		t.Fatal(err)
+	}
+
+	i.Write(context.Background(), influxSample("cached"), outputs.Meta{"source": "r1", "subscription-name": "sub1"})
+	time.Sleep(50 * time.Millisecond)
+
+	cfg["cache-flush-timer"] = "30ms"
+	done := make(chan error, 1)
+	go func() { done <- i.Update(context.Background(), cfg) }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Update hung flushing the cache during an outage")
+	}
+
+	closed := make(chan struct{})
+	go func() {
+		_ = i.Close()
+		close(closed)
+	}()
+	select {
+	case <-closed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Close hung flushing the cache during an outage")
 	}
 }
