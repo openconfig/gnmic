@@ -278,17 +278,7 @@ func (a *App) StartTargetsManager(ctx context.Context) {
 						logging.LogErrUnlessCanceled(a.Logger, err, "failed to decode proto bytes", "target", t.Config.Name)
 						continue
 					}
-					m := outputs.Meta{
-						"source":            t.Config.Name,
-						"format":            a.Config.Format,
-						"subscription-name": rsp.SubscriptionName,
-					}
-					if rsp.SubscriptionConfig.Target != "" {
-						m["subscription-target"] = rsp.SubscriptionConfig.Target
-					}
-					for k, v := range t.Config.EventTags {
-						m[k] = v
-					}
+					m := a.subscriptionMeta(t.Config, rsp.SubscriptionName, rsp.SubscriptionConfig)
 
 					// Allow overridden outputs per subscription
 					// If both target and subscription have a specified Output, the subscription's Output will be used
@@ -350,6 +340,27 @@ func (a *App) StartTargetsManager(ctx context.Context) {
 	for range ctx.Done() {
 		return
 	}
+}
+
+func (a *App) subscriptionMeta(tc *types.TargetConfig, subName string, subCfg *types.SubscriptionConfig) outputs.Meta {
+	m := outputs.Meta{
+		"subscription-name": subName,
+	}
+	if a.Config != nil {
+		m["format"] = a.Config.Format
+	}
+	if tc != nil {
+		m["source"] = tc.Name
+	}
+	if subCfg != nil && subCfg.Target != "" {
+		m["subscription-target"] = subCfg.Target
+	}
+	if tc != nil {
+		for k, v := range tc.EventTags {
+			m[k] = v
+		}
+	}
+	return m
 }
 
 func targetListenerContext(parent context.Context, stopped <-chan struct{}) (context.Context, context.CancelFunc) {
@@ -479,7 +490,7 @@ func (a *App) handlePolledSubscriptions() error {
 			for {
 				select {
 				case rsp := <-rspCh:
-					b, err := mo.Marshal(rsp.Response, nil)
+					b, err := mo.Marshal(rsp.Response, a.subscriptionMeta(t.Config, rsp.SubscriptionName, rsp.SubscriptionConfig))
 					if err != nil {
 						fmt.Fprintf(os.Stderr, "target '%s', subscription '%s': poll response formatting error: %v\n", targetName, rsp.SubscriptionName, err)
 						if mo.Format != "event" {
@@ -576,7 +587,7 @@ OUTER:
 						waitChan <- struct{}{}
 						continue OUTER
 					}
-					b, err := mo.Marshal(rsp.Response, nil)
+					b, err := mo.Marshal(rsp.Response, a.subscriptionMeta(t.Config, rsp.SubscriptionName, rsp.SubscriptionConfig))
 					if err != nil {
 						fmt.Fprintf(os.Stderr, "target '%s', subscription '%s': poll response formatting error: %v\n", name, subName, err)
 						if mo.Format != "event" {
