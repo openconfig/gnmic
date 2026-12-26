@@ -117,3 +117,77 @@ func TestInfluxDB_WriteEventHonorsCancel(t *testing.T) {
 		t.Fatal("WriteEvent ignored cancellation")
 	}
 }
+
+// After an outage stops the workers, an Update that changes the health-check
+// period must probe right away and release them once the server is back,
+// instead of dropping writes until the new period's first tick.
+func TestInfluxDB_UpdateHealthPeriodReleasesWorkersAfterRecovery(t *testing.T) {
+	var down atomic.Bool
+	var written atomic.Value
+	written.Store("")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if down.Load() {
+			if hj, ok := w.(http.Hijacker); ok {
+				if conn, _, err := hj.Hijack(); err == nil {
+					_ = conn.Close()
+					return
+				}
+			}
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		switch {
+		case strings.Contains(r.URL.Path, "/health"):
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"name":"influxdb","status":"pass","checks":[]}`))
+		case strings.Contains(r.URL.Path, "/write"):
+			buf := make([]byte, 1<<16)
+			n, _ := r.Body.Read(buf)
+			written.Store(written.Load().(string) + string(buf[:n]))
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			w.WriteHeader(http.StatusNoContent)
+		}
+	}))
+	defer srv.Close()
+
+	cfg := map[string]any{
+		"url":                 srv.URL,
+		"org":                 "o",
+		"bucket":              "b",
+		"token":               "t",
+		"health-check-period": "30s",
+		"batch-size":          1,
+		"flush-timer":         "20ms",
+	}
+	i := &influxDBOutput{}
+	if err := i.Init(context.Background(), "influx-recover", cfg, outputs.WithConfigStore(memStore())); err != nil {
+		t.Fatal(err)
+	}
+	defer i.Close()
+
+	// Outage: a periodic health check fails and stops the workers.
+	down.Store(true)
+	hctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	if err := i.health(hctx, true); err == nil {
+		t.Fatal("health check should fail while the server is down")
+	}
+	cancel()
+
+	// The server recovers, then the health-check period is changed.
+	down.Store(false)
+	cfg["health-check-period"] = "45s"
+	if err := i.Update(context.Background(), cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	i.Write(context.Background(), influxSample("after-recovery"), outputs.Meta{"source": "r1", "subscription-name": "sub1"})
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if strings.Contains(written.Load().(string), "after-recovery") {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("write after recovery was not delivered: workers still waiting for the next health check tick")
+}

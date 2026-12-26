@@ -278,7 +278,7 @@ func (i *influxDBOutput) Init(ctx context.Context, name string, cfg map[string]i
 		// forever, so gnmic never finished starting while influx was down.
 		// Recovery is the health check goroutine's job, matching Update().
 		hctx, hcancel := context.WithTimeout(ctx, defaultHealthTimeout)
-		if err := i.health(hctx); err != nil {
+		if err := i.health(hctx, false); err != nil {
 			i.logger.Warn("influxdb health probe failed at init (continuing)", "err", err)
 		}
 		hcancel()
@@ -534,16 +534,16 @@ func (i *influxDBOutput) Update(ctx context.Context, cfg map[string]any) error {
 			i.healthCancel = nil
 		}
 		if newPeriod > 0 {
-			// Informational only: a slow answer here must not reset the
-			// workers, so probe the client directly instead of i.health().
+			// Probe now rather than waiting a full period for the first tick:
+			// if the server has recovered, this releases workers parked since
+			// the outage. A slow or failed answer must not reset the workers.
+			// A client rebuild already restarted the workers, which do not wait.
 			if !needsClientRebuild {
-				if clientPtr := i.client.Load(); clientPtr != nil && *clientPtr != nil {
-					hctx, cancel := context.WithTimeout(ctx, defaultHealthTimeout)
-					if _, err := (*clientPtr).Health(hctx); err != nil {
-						i.logger.Warn("update: influx health probe failed (continuing)", "err", err)
-					}
-					cancel()
+				hctx, cancel := context.WithTimeout(ctx, defaultHealthTimeout)
+				if err := i.health(hctx, false); err != nil {
+					i.logger.Warn("update: influx health probe failed (continuing)", "err", err)
 				}
+				cancel()
 			}
 			hcCtx, hcCancel := context.WithCancel(ctx)
 			i.healthCancel = hcCancel
@@ -764,12 +764,16 @@ func (i *influxDBOutput) Close() error {
 			i.cancelFn()
 		}
 
-		reset := i.reset.Load()
-		if reset != nil {
+		// unblock Write() and WriteEvent(). Swap in an already closed channel
+		// so a probe still running cannot publish an open one afterwards, and
+		// so the old channel is closed by exactly one caller.
+		closed := make(chan struct{})
+		close(closed)
+		if reset := i.reset.Swap(&closed); reset != nil {
 			select {
 			case <-*reset:
 			default:
-				close(*reset) // unblock Write() and WriteEvent()
+				close(*reset)
 			}
 		}
 
@@ -795,12 +799,16 @@ func (i *influxDBOutput) healthCheck(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			i.health(ctx)
+			_ = i.health(ctx, true)
 		}
 	}
 }
 
-func (i *influxDBOutput) health(ctx context.Context) error {
+// health probes the server. On success it marks the output up and releases
+// workers waiting for recovery. On failure it signals an outage, which stops
+// the workers, only when resetOnFailure is set: the one-off probes in Init and
+// Update pass false so a slow answer is logged, never treated as an outage.
+func (i *influxDBOutput) health(ctx context.Context, resetOnFailure bool) error {
 	clientPtr := i.client.Load()
 	if clientPtr == nil || *clientPtr == nil {
 		return fmt.Errorf("client not initialized")
@@ -809,17 +817,8 @@ func (i *influxDBOutput) health(ctx context.Context) error {
 	res, err := (*clientPtr).Health(ctx)
 	if err != nil {
 		i.logger.Warn("failed health check", "err", err)
-		if i.wasUP.Load() {
-			oldReset := i.reset.Load()
-			newResetChan := make(chan struct{})
-			i.reset.Store(&newResetChan)
-			if oldReset != nil {
-				select {
-				case <-*oldReset:
-				default:
-					close(*oldReset)
-				}
-			}
+		if resetOnFailure {
+			i.signalDown()
 		}
 		return err
 	}
@@ -832,30 +831,43 @@ func (i *influxDBOutput) health(ctx context.Context) error {
 		if err != nil {
 			i.logger.Warn("failed to marshal health check result", "err", err)
 			i.logger.Debug("health check result", "result", res)
-			if i.wasUP.Load() {
-				oldReset := i.reset.Load()
-				newResetChan := make(chan struct{})
-				i.reset.Store(&newResetChan)
-				close(*oldReset)
+			if resetOnFailure {
+				i.signalDown()
 			}
 			return err
 		}
-		i.wasUP.Store(true)
-		oldStartSig := i.startSig.Load()
-		newStartSigChan := make(chan struct{})
-		i.startSig.Store(&newStartSigChan)
-		close(*oldStartSig)
 		i.logger.Debug("health check result", "result", string(b))
-		return nil
+	} else {
+		i.logger.Debug("health check result is nil")
 	}
-
-	i.wasUP.Store(true)
-	oldStartSig := i.startSig.Load()
-	newStartSigChan := make(chan struct{})
-	i.startSig.Store(&newStartSigChan)
-	close(*oldStartSig)
-	i.logger.Debug("health check result is nil")
+	i.signalUp()
 	return nil
+}
+
+// signalDown closes the current reset channel, which stops the workers and
+// unblocks Write/WriteEvent, and publishes a fresh one. Swap hands each
+// channel to exactly one caller, so concurrent probes cannot close it twice.
+func (i *influxDBOutput) signalDown() {
+	if !i.wasUP.Load() {
+		return
+	}
+	newResetChan := make(chan struct{})
+	if old := i.reset.Swap(&newResetChan); old != nil {
+		select {
+		case <-*old: // Close already swapped in a closed channel
+		default:
+			close(*old)
+		}
+	}
+}
+
+// signalUp marks the output up and releases workers waiting for recovery.
+func (i *influxDBOutput) signalUp() {
+	i.wasUP.Store(true)
+	newStartSigChan := make(chan struct{})
+	if old := i.startSig.Swap(&newStartSigChan); old != nil {
+		close(*old)
+	}
 }
 
 func (i *influxDBOutput) worker(ctx context.Context, wg *sync.WaitGroup, idx int) {
