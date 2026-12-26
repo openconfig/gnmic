@@ -34,7 +34,6 @@ func (m *mockInput) snapshot() (startCount, updateCount int, closed bool) {
 }
 
 func (m *mockInput) starts() int    { s, _, _ := m.snapshot(); return s }
-func (m *mockInput) updates() int   { _, u, _ := m.snapshot(); return u }
 func (m *mockInput) isClosed() bool { _, _, c := m.snapshot(); return c }
 
 func (m *mockInput) Start(_ context.Context, name string, _ map[string]any, _ ...inputs.Option) error {
