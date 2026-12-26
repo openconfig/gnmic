@@ -385,15 +385,18 @@ func (o *otlpOutput) Update(ctx context.Context, cfg map[string]any) error {
 		return err
 	}
 
-	o.setDefaultsFor(newCfg)
-	if err := o.validateConfig(newCfg); err != nil {
-		return err
-	}
-
 	currState := o.state.Load()
 	var currCfg *config
 	if currState != nil {
 		currCfg = currState.cfg
+	}
+	if newCfg.Name == "" && currCfg != nil {
+		newCfg.Name = currCfg.Name
+	}
+
+	o.setDefaultsFor(newCfg)
+	if err := o.validateConfig(newCfg); err != nil {
+		return err
 	}
 
 	swapChannel := channelNeedsSwap(currCfg, newCfg)
@@ -990,12 +993,29 @@ func (o *otlpOutput) createTLSConfigFor(cfg *config) (*tls.Config, error) {
 //   - inside registerMetrics to roll back a partial registration on failure
 //   - in Init's deferred cleanup path when a later step fails after registerMetrics succeeded
 //   - in Close to free the collectors so a future Init on the same registry works
+func otlpMetricCollectors() []prometheus.Collector {
+	return []prometheus.Collector{
+		otlpNumberOfSentEvents,
+		otlpNumberOfFailedEvents,
+		otlpSendDuration,
+		otlpRejectedDataPoints,
+		otlpMalformedResponses,
+	}
+}
+
 func (o *otlpOutput) unregisterMetrics() {
-	if o.reg == nil {
+	if o.reg == nil || len(o.registeredMetrics) == 0 {
+		o.registeredMetrics = nil
 		return
 	}
-	for _, c := range o.registeredMetrics {
-		o.reg.Unregister(c)
+	otlpMetricsMu.Lock()
+	defer otlpMetricsMu.Unlock()
+	otlpMetricsRefs[o.reg]--
+	if otlpMetricsRefs[o.reg] <= 0 {
+		delete(otlpMetricsRefs, o.reg)
+		for _, c := range o.registeredMetrics {
+			o.reg.Unregister(c)
+		}
 	}
 	o.registeredMetrics = nil
 }
@@ -1016,19 +1036,24 @@ func (o *otlpOutput) registerMetrics(cfg *config) error {
 		}
 	}()
 
-	collectors := []prometheus.Collector{
-		otlpNumberOfSentEvents,
-		otlpNumberOfFailedEvents,
-		otlpSendDuration,
-		otlpRejectedDataPoints,
-		otlpMalformedResponses,
-	}
-	for _, c := range collectors {
-		if err := o.reg.Register(c); err != nil {
-			return err
+	otlpMetricsMu.Lock()
+	defer otlpMetricsMu.Unlock()
+
+	collectors := otlpMetricCollectors()
+	if otlpMetricsRefs[o.reg] == 0 {
+		registered := make([]prometheus.Collector, 0, len(collectors))
+		for _, c := range collectors {
+			if err := o.reg.Register(c); err != nil {
+				for _, prev := range registered {
+					o.reg.Unregister(prev)
+				}
+				return err
+			}
+			registered = append(registered, c)
 		}
-		o.registeredMetrics = append(o.registeredMetrics, c)
 	}
+	otlpMetricsRefs[o.reg]++
+	o.registeredMetrics = collectors
 
 	success = true
 	return nil

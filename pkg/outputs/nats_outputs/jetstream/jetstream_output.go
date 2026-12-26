@@ -318,11 +318,14 @@ func (n *jetstreamOutput) Update(ctx context.Context, cfg map[string]any) error 
 	if err != nil {
 		return err
 	}
+	currCfg := n.cfg.Load()
+	if newCfg.Name == "" && currCfg != nil {
+		newCfg.Name = currCfg.Name
+	}
 	err = n.setDefaultsFor(newCfg)
 	if err != nil {
 		return err
 	}
-	currCfg := n.cfg.Load()
 
 	swapChannel := channelNeedsSwap(currCfg, newCfg)
 	restartWorkers := needsWorkerRestart(currCfg, newCfg)
@@ -546,7 +549,7 @@ CRCONN:
 	natsConn, err = n.createNATSConn(ctx, cfg, i)
 	if err != nil {
 		n.logger.Error("failed to create connection", "worker", workerLogPrefix, "err", err)
-		if !sleepContext(ctx, cfg.ConnectTimeWait) {
+		if !outputs.SleepContext(ctx, cfg.ConnectTimeWait) {
 			return
 		}
 		goto CRCONN
@@ -560,7 +563,7 @@ CRCONN:
 			jetStreamNumberOfFailSendMsgs.WithLabelValues(name, "jetstream_context_error").Inc()
 		}
 		natsConn.Close()
-		if !sleepContext(ctx, cfg.ConnectTimeWait) {
+		if !outputs.SleepContext(ctx, cfg.ConnectTimeWait) {
 			return
 		}
 		goto CRCONN
@@ -577,7 +580,7 @@ CRCONN:
 				jetStreamNumberOfFailSendMsgs.WithLabelValues(name, "create_stream_error").Inc()
 			}
 			natsConn.Close()
-			if !sleepContext(ctx, cfg.ConnectTimeWait) {
+			if !outputs.SleepContext(ctx, cfg.ConnectTimeWait) {
 				return
 			}
 			goto CRCONN
@@ -653,7 +656,9 @@ CRCONN:
 					if cfg.EnableMetrics {
 						start = time.Now()
 					}
-					_, err = js.Publish(subject, b, nats.Context(ctx))
+					pubCtx, cancel := context.WithTimeout(ctx, cfg.WriteTimeout)
+					_, err = js.Publish(subject, b, nats.Context(pubCtx))
+					cancel()
 					if err != nil {
 						if cfg.Debug {
 							n.logger.Warn("failed to write to subject", "worker", workerLogPrefix, "subject", subject, "err", err)
@@ -662,7 +667,7 @@ CRCONN:
 							jetStreamNumberOfFailSendMsgs.WithLabelValues(name, "publish_error").Inc()
 						}
 						natsConn.Close()
-						if !sleepContext(ctx, cfg.ConnectTimeWait) {
+						if !outputs.SleepContext(ctx, cfg.ConnectTimeWait) {
 							return
 						}
 						goto CRCONN
@@ -1009,17 +1014,6 @@ func channelNeedsSwap(old, nw *config) bool {
 		return true
 	}
 	return old.BufferSize != nw.BufferSize
-}
-
-func sleepContext(ctx context.Context, d time.Duration) bool {
-	timer := time.NewTimer(d)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return false
-	case <-timer.C:
-		return true
-	}
 }
 
 func needsWorkerRestart(old, nw *config) bool {

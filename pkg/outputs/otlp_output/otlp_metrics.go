@@ -9,7 +9,14 @@
 package otlp_output
 
 import (
+	"sync"
+
 	"github.com/prometheus/client_golang/prometheus"
+)
+
+var (
+	otlpMetricsMu   sync.Mutex
+	otlpMetricsRefs = map[*prometheus.Registry]int{}
 )
 
 var otlpNumberOfSentEvents = prometheus.NewCounterVec(prometheus.CounterOpts{

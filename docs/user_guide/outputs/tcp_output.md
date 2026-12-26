@@ -50,6 +50,8 @@ outputs:
     keep-alive: 
     # time duration to wait before re-dial in case there is a failure
     retry-interval: 
+    # maximum duration of a single TCP write. defaults to 10s
+    write-timeout: 
     # maximum number of retries for a pending message after its initial failed delivery attempt.
     # defaults to 3. Once exhausted, the message is dropped so the worker can continue.
     max-retries: 3

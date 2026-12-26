@@ -82,7 +82,7 @@ func newStore() store.Store[any] {
 	return gomap.NewMemStore(store.StoreOptions[any]{})
 }
 
-func freeTCPListener(t *testing.T) (string, func()) {
+func freeTCPListener(t testing.TB) (string, func()) {
 	t.Helper()
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -130,9 +130,9 @@ func TestTCP_Validate(t *testing.T) {
 	if err := t1.Validate(map[string]any{"address": "bad"}); err == nil {
 		t.Errorf("expected bad address")
 	}
-	// missing target-template
-	if err := t1.Validate(map[string]any{"address": "127.0.0.1:1"}); err == nil {
-		t.Errorf("expected target-template error")
+	// empty target-template uses the documented default
+	if err := t1.Validate(map[string]any{"address": "127.0.0.1:1"}); err != nil {
+		t.Errorf("empty target-template should be valid: %v", err)
 	}
 	if err := t1.Validate(map[string]any{
 		"address":         "127.0.0.1:1",
@@ -581,6 +581,11 @@ func TestTCP_Predicates(t *testing.T) {
 	c := &config{NumWorkers: 2}
 	if !needsWorkerRestart(a, c) {
 		t.Errorf("restart on workers change")
+	}
+	d := &config{Address: "b", NumWorkers: 1}
+	a.Address = "a"
+	if !needsWorkerRestart(a, d) {
+		t.Errorf("restart on address change")
 	}
 	if !needsWorkerRestart(nil, a) {
 		t.Errorf("restart on nil")
