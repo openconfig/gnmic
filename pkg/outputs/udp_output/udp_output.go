@@ -33,6 +33,10 @@ import (
 
 const (
 	defaultRetryTimer = 2 * time.Second
+	// defaultBufferSize must be non-zero: Write drops a message when the
+	// buffer is full, so an unbuffered channel would drop every message sent
+	// while the worker is busy writing or waiting on the rate limiter.
+	defaultBufferSize = 1000
 	outputType        = "udp"
 )
 
@@ -178,6 +182,9 @@ func (u *udpSock) Init(ctx context.Context, name string, cfg map[string]interfac
 func setDefaultsFor(cfg *Config) {
 	if cfg.RetryInterval == 0 {
 		cfg.RetryInterval = defaultRetryTimer
+	}
+	if cfg.BufferSize == 0 {
+		cfg.BufferSize = defaultBufferSize
 	}
 }
 

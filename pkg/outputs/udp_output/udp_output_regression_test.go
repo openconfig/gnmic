@@ -69,3 +69,47 @@ func TestUDP_WriteDropsWhenBufferFull(t *testing.T) {
 		t.Fatalf("UDP Write waited on a full buffer for %s", time.Since(start))
 	}
 }
+
+// With no buffer-size configured, a burst written while the worker is waiting
+// on the rate limiter must be queued, not dropped. An unbuffered default
+// delivered 1 message out of 20.
+func TestUDP_DefaultBufferSizeDeliversBurst(t *testing.T) {
+	ln, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+
+	u := &udpSock{}
+	cfg := map[string]any{
+		"address": ln.LocalAddr().String(),
+		"format":  "json",
+		"rate":    "10ms",
+	}
+	if err := u.Init(context.Background(), "udp-default-buffer", cfg, outputs.WithConfigStore(newStore())); err != nil {
+		t.Fatal(err)
+	}
+	defer u.Close()
+
+	if got := u.cfg.Load().BufferSize; got != defaultBufferSize {
+		t.Fatalf("buffer-size default = %d, want %d", got, defaultBufferSize)
+	}
+
+	const sent = 20
+	for n := 0; n < sent; n++ {
+		u.Write(context.Background(), sampleSubscribeResponse("burst"), outputs.Meta{"source": "r1", "subscription-name": "sub1"})
+	}
+
+	received := 0
+	buf := make([]byte, 65535)
+	for received < sent {
+		_ = ln.SetReadDeadline(time.Now().Add(2 * time.Second))
+		if _, _, err := ln.ReadFrom(buf); err != nil {
+			break
+		}
+		received++
+	}
+	if received != sent {
+		t.Fatalf("received %d of %d messages with the default buffer-size", received, sent)
+	}
+}
