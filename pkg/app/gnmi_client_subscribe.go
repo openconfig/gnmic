@@ -25,13 +25,14 @@ import (
 	"github.com/openconfig/gnmic/pkg/config"
 	"github.com/openconfig/gnmic/pkg/lockers"
 	"github.com/openconfig/gnmic/pkg/logging"
-	"github.com/openconfig/gnmic/pkg/outputs"
 	"github.com/openconfig/gnmic/pkg/utils"
 )
 
 type subscriptionRequest struct {
 	// subscription name
 	name string
+	// subscription config
+	cfg *types.SubscriptionConfig
 	// gNMI subscription request
 	req *gnmi.SubscribeRequest
 }
@@ -240,8 +241,8 @@ func (a *App) clientSubscribeOnce(ctx context.Context, tc *types.TargetConfig) e
 	if len(subscriptionsConfigs) == 0 {
 		return fmt.Errorf("target %q has no subscriptions defined", tc.Name)
 	}
-	subRequests := make([]subscriptionRequest, 0)
-	for _, sc := range subscriptionsConfigs {
+	subRequests := make([]subscriptionRequest, 0, len(subscriptionsConfigs))
+	for scName, sc := range subscriptionsConfigs {
 		req, err := utils.CreateSubscribeRequest(sc, tc, a.Config.Encoding)
 		if err != nil {
 			if errors.Is(errors.Unwrap(err), config.ErrConfig) {
@@ -249,7 +250,11 @@ func (a *App) clientSubscribeOnce(ctx context.Context, tc *types.TargetConfig) e
 				os.Exit(1)
 			}
 		}
-		subRequests = append(subRequests, subscriptionRequest{name: sc.Name, req: req})
+		name := sc.Name
+		if name == "" {
+			name = scName
+		}
+		subRequests = append(subRequests, subscriptionRequest{name: name, cfg: sc, req: req})
 	}
 	gnmiCtx, cancel := context.WithCancel(ctx)
 	t.Cfn = cancel
@@ -297,7 +302,7 @@ OUTER:
 				}
 				return err
 			case rsp := <-rspCh:
-				m := outputs.Meta{"source": t.Config.Name, "format": a.Config.Format, "subscription-name": sreq.name}
+				m := a.subscriptionMeta(t.Config, sreq.name, sreq.cfg)
 				a.export(ctx, rsp, m, t.Config.Outputs...)
 			}
 		}
