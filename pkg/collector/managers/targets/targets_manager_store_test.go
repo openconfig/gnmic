@@ -67,7 +67,7 @@ func TestApply_doesNotMutateStoredSubscription(t *testing.T) {
 		t.Fatal(err)
 	}
 	seedSubscription(t, tm.store, "other")
-	mt := newManagedTarget("sw1", &types.TargetConfig{Name: "sw1", Address: "127.0.0.1:1", Subscriptions: []string{"other"}}, nil)
+	mt := newManagedTarget("sw1", &types.TargetConfig{Name: "sw1", Address: "127.0.0.1:1", Subscriptions: []string{"other"}})
 	mt.appliedSubscriptions = []string{"other"}
 	tm.targets["sw1"] = mt
 
