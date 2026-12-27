@@ -149,7 +149,11 @@ func TestForEach_doesNotHoldManagerLock(t *testing.T) {
 		})
 	}()
 	<-inFn
-	within(t, 2*time.Second, "a tm.mu writer", func() { tm.mu.Lock(); tm.mu.Unlock() })
+	within(t, 2*time.Second, "a tm.mu writer", func() {
+		tm.mu.Lock()
+		defer tm.mu.Unlock()
+		tm.targets["t2"] = newManagedTarget("t2", retryTestConfig("t2", "127.0.0.1:1"))
+	})
 	within(t, 2*time.Second, "setTargetState", func() { tm.setTargetState("t1", collstore.StateRunning) })
 	mt.Unlock()
 	within(t, 2*time.Second, "ForEach", func() { <-forEachDone })
