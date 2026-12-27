@@ -15,6 +15,25 @@ import (
 	"github.com/openconfig/gnmic/pkg/outputs"
 )
 
+// newSilentInfluxServer accepts writes and never replies. Handlers stay blocked
+// until the test ends, then return so httptest.Server.Close does not wait out a
+// fixed sleep.
+func newSilentInfluxServer(t *testing.T) *httptest.Server {
+	t.Helper()
+	done := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-done:
+		case <-r.Context().Done():
+		}
+	}))
+	t.Cleanup(func() {
+		close(done)
+		srv.Close()
+	})
+	return srv
+}
+
 func TestInfluxDB_MultiEventWriteUsesOneTimeout(t *testing.T) {
 	block := make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -114,11 +133,7 @@ func TestInfluxDB_CacheFlushTimerChangeKeepsData(t *testing.T) {
 }
 
 func TestInfluxDB_UpdateClientRebuildDoesNotHang(t *testing.T) {
-	silent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		time.Sleep(30 * time.Second)
-	}))
-	defer silent.Close()
-	defer silent.CloseClientConnections()
+	silent := newSilentInfluxServer(t)
 
 	i := &influxDBOutput{}
 	cfg := map[string]any{
@@ -150,11 +165,7 @@ func TestInfluxDB_UpdateClientRebuildDoesNotHang(t *testing.T) {
 }
 
 func TestInfluxDB_CloseAndUpdateWithCacheDuringOutage(t *testing.T) {
-	silent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		time.Sleep(30 * time.Second)
-	}))
-	defer silent.Close()
-	defer silent.CloseClientConnections()
+	silent := newSilentInfluxServer(t)
 
 	cfg := map[string]any{
 		"url":                 silent.URL,
