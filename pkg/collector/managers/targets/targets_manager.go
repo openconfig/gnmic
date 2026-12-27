@@ -1367,6 +1367,7 @@ func (tm *TargetsManager) startTargetSubscription(mt *ManagedTarget, name string
 					tm.setTargetState(mt.Name, collstore.StateRunning)
 				}
 				tm.stats.subscribeResponseReceived.WithLabelValues(mt.Name, resp.SubscriptionName).Inc()
+				tm.stats.subscribeResponseReceivedTotal.WithLabelValues(mt.Name, resp.SubscriptionName).Inc()
 				outs := func() map[string]struct{} {
 					if len(subscriptionOutputs) > 0 {
 						cp := make(map[string]struct{}, len(subscriptionOutputs))

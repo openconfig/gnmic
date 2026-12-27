@@ -303,13 +303,28 @@ func TestServer_ClusterEndpoints(t *testing.T) {
 	setConfig(t, s, "clustering", "clustering", &config.Clustering{
 		ClusterName: "lab", InstanceName: "node1", TargetsWatchTimer: time.Hour, LeaderWaitTimer: time.Hour,
 	})
-	setConfig(t, s, "api-server", "api-server", &config.APIServer{Address: "127.0.0.1:1"})
+	setConfig(t, s, "api-server", "api-server", &config.APIServer{Address: "127.0.0.1:1", EnableMetrics: true})
 	ctx, cancel := context.WithCancel(context.Background())
 	var wg sync.WaitGroup
 	if err := s.clusterManager.Start(ctx, l, &wg); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { cancel(); wg.Wait() })
+
+	// Cluster metrics should be registered and exposed on /metrics.
+	metricsURL := strings.TrimSuffix(base, "/api/v1") + "/metrics"
+	code, metricsBody := doRequest(t, http.MethodGet, metricsURL, "")
+	if code != http.StatusOK {
+		t.Fatalf("GET /metrics: %d", code)
+	}
+	for _, want := range []string{
+		"gnmic_cluster_is_leader",
+		"gnmic_cluster_number_of_locked_targets",
+	} {
+		if !strings.Contains(metricsBody, want) {
+			t.Errorf("GET /metrics missing %q", want)
+		}
+	}
 
 	code, body := doRequest(t, http.MethodGet, base+"/cluster", "")
 	var cr clusteringResponse

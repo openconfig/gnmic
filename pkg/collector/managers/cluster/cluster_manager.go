@@ -24,6 +24,7 @@ import (
 	"github.com/openconfig/gnmic/pkg/config"
 	"github.com/openconfig/gnmic/pkg/lockers"
 	"github.com/openconfig/gnmic/pkg/logging"
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/zestor-dev/zestor/store"
 )
 
@@ -54,20 +55,26 @@ type ClusterManager struct {
 	mm      *sync.RWMutex
 	members map[string]*Member
 
-	logger *slog.Logger
-	wg     *sync.WaitGroup
-	cfn    context.CancelFunc
+	logger              *slog.Logger
+	reg                 *prometheus.Registry
+	stats               *clusterStats
+	metricsUpdatePeriod time.Duration
+	wg                  *sync.WaitGroup
+	cfn                 context.CancelFunc
 }
 
-func NewClusterManager(store *collstore.Store) *ClusterManager {
+func NewClusterManager(store *collstore.Store, reg *prometheus.Registry) *ClusterManager {
 	return &ClusterManager{
-		store:            store,
-		mm:               new(sync.RWMutex),
-		members:          make(map[string]*Member),
-		locker:           nil,
-		lockCheckLimiter: make(chan struct{}, 64), // TODO: make this configurable
-		rebalancingSem:   semaphore.NewWeighted(1),
-		apiClient:        &http.Client{Timeout: apiClientTimeout},
+		store:               store,
+		mm:                  new(sync.RWMutex),
+		members:             make(map[string]*Member),
+		locker:              nil,
+		lockCheckLimiter:    make(chan struct{}, 64), // TODO: make this configurable
+		rebalancingSem:      semaphore.NewWeighted(1),
+		apiClient:           &http.Client{Timeout: apiClientTimeout},
+		reg:                 reg,
+		stats:               newClusterStats(),
+		metricsUpdatePeriod: defaultClusterMetricsUpdatePeriod,
 	}
 }
 
@@ -125,6 +132,15 @@ func (c *ClusterManager) Start(ctx context.Context, locker lockers.Locker, wg *s
 	}
 	c.membership = NewMembership(c.locker, clustering, c.logger)
 	c.assigner = newAssigner(c.store, c.apiClient)
+
+	if c.reg != nil && c.apiConfig.EnableMetrics {
+		c.registerMetrics()
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			c.runClusterMetrics(ctx)
+		}()
+	}
 
 	// start registration to register the api service
 	wg.Add(1)

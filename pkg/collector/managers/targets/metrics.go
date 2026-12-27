@@ -67,12 +67,13 @@ func (tcs targetConnectionState) String() string {
 }
 
 type targetsStats struct {
-	subscribeResponseReceived *prometheus.CounterVec
-	droppedSubscribeResponses *prometheus.CounterVec
-	subscriptionFailedCount   *prometheus.CounterVec
-	targetStartRetries        *prometheus.CounterVec
-	targetUPMetric            *prometheus.GaugeVec
-	targetConnStateMetric     *prometheus.GaugeVec
+	subscribeResponseReceived      *prometheus.CounterVec
+	subscribeResponseReceivedTotal *prometheus.CounterVec
+	droppedSubscribeResponses      *prometheus.CounterVec
+	subscriptionFailedCount        *prometheus.CounterVec
+	targetStartRetries             *prometheus.CounterVec
+	targetUPMetric                 *prometheus.GaugeVec
+	targetConnStateMetric          *prometheus.GaugeVec
 }
 
 const (
@@ -89,6 +90,12 @@ func newTargetsStats() *targetsStats {
 			Name:      "subscribe_response_received_count",
 			Help:      "Number of subscribe responses received",
 		}, []string{"target", "subscription"}),
+		subscribeResponseReceivedTotal: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Namespace: "gnmic",
+			Subsystem: "subscribe",
+			Name:      "number_of_received_subscribe_response_messages_total",
+			Help:      "Total number of received subscribe response messages",
+		}, []string{"source", "subscription"}),
 		droppedSubscribeResponses: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Namespace: "gnmic",
 			Subsystem: "targets",
@@ -123,9 +130,13 @@ func newTargetsStats() *targetsStats {
 }
 
 func (tm *TargetsManager) registerMetrics() {
+	if tm.reg == nil {
+		return
+	}
 	tm.reg.MustRegister(tm.stats.targetUPMetric)
 	tm.reg.MustRegister(tm.stats.targetConnStateMetric)
 	tm.reg.MustRegister(tm.stats.subscribeResponseReceived)
+	tm.reg.MustRegister(tm.stats.subscribeResponseReceivedTotal)
 	tm.reg.MustRegister(tm.stats.droppedSubscribeResponses)
 	tm.reg.MustRegister(tm.stats.subscriptionFailedCount)
 	tm.reg.MustRegister(tm.stats.targetStartRetries)
@@ -177,9 +188,10 @@ func (tm *TargetsManager) deleteTargetMetrics(name string) {
 	tm.stats.targetUPMetric.DeleteLabelValues(name)
 	tm.stats.targetConnStateMetric.DeleteLabelValues(name)
 	tm.stats.targetStartRetries.DeleteLabelValues(name)
-	// Counters keyed by "target" plus additional labels (subscription,
-	// error_type); delete every series that matches the target label.
+	// Counters keyed by "target" (or "source") plus additional labels
+	// (subscription, error_type); delete every series that matches the target.
 	tm.stats.subscribeResponseReceived.DeletePartialMatch(prometheus.Labels{"target": name})
+	tm.stats.subscribeResponseReceivedTotal.DeletePartialMatch(prometheus.Labels{"source": name})
 	tm.stats.droppedSubscribeResponses.DeletePartialMatch(prometheus.Labels{"target": name})
 	tm.stats.subscriptionFailedCount.DeletePartialMatch(prometheus.Labels{"target": name})
 }

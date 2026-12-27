@@ -22,7 +22,7 @@ func TestDeleteTargetFromMembersEscapesTargetName(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 
-	cm := NewClusterManager(testutil.NewTestStore(t))
+	cm := NewClusterManager(testutil.NewTestStore(t), nil)
 	cm.logger = logging.DiscardLogger()
 	cm.apiClient = srv.Client()
 	members := map[string]*Member{"m1": {ID: "m1", Address: strings.TrimPrefix(srv.URL, "http://")}}

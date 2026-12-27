@@ -80,7 +80,7 @@ func startLeader(t *testing.T, api *memberAPI, targets ...string) (*collstore.St
 		}
 	}
 	ca := &captureAssigner{}
-	cm := NewClusterManager(st)
+	cm := NewClusterManager(st, nil)
 	cm.logger = slog.New(slog.DiscardHandler)
 	// The periodic reconcile is out of reach, so only events and the watch
 	// restart can produce the expected calls.
