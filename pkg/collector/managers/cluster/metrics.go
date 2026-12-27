@@ -3,7 +3,6 @@ package cluster_manager
 import (
 	"context"
 	"errors"
-	"fmt"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -92,9 +91,8 @@ func (c *ClusterManager) updateClusterMetrics(ctx context.Context) {
 	}
 	timeout := period / 2
 
-	leaderKey := fmt.Sprintf("gnmic/%s/leader", c.clusteringConfig.ClusterName)
 	leaderCtx, cancel := context.WithTimeout(ctx, timeout)
-	leader, err := c.locker.List(leaderCtx, leaderKey)
+	leader, err := c.GetLeaderName(leaderCtx)
 	cancel()
 	if err != nil {
 		if ctx.Err() == nil {
@@ -103,7 +101,7 @@ func (c *ClusterManager) updateClusterMetrics(ctx context.Context) {
 			}
 			c.stats.lockerListFailed.WithLabelValues("leader").Inc()
 		}
-	} else if leader[leaderKey] == c.clusteringConfig.InstanceName {
+	} else if leader != "" && leader == c.clusteringConfig.InstanceName {
 		c.stats.isLeader.Set(1)
 	} else {
 		c.stats.isLeader.Set(0)
