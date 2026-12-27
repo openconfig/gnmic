@@ -79,10 +79,10 @@ func TestApply_doesNotMutateStoredSubscription(t *testing.T) {
 	tm.remove("sw1")
 }
 
-// With a watch buffer of 1, concurrent writers overflow the subscriptions
-// watch over and over. Once they stop, the manager's subscriptions must match
-// the store, including deletes made while a watch was down.
-func TestTargetsManager_subscriptionsOverflowStressConverges(t *testing.T) {
+// With a watch buffer of 1, concurrent writers keep the subscriptions watch
+// behind, so it merges changes. Once they stop, the manager's subscriptions
+// must match the store, including deletes.
+func TestTargetsManager_slowSubscriptionsWatchStressConverges(t *testing.T) {
 	if testing.Short() {
 		t.Skip("stress test")
 	}
@@ -145,8 +145,8 @@ func TestTargetsManager_subscriptionsOverflowStressConverges(t *testing.T) {
 }
 
 // With a watch buffer of 1 and no periodic reconcile, targets and assignments
-// changed while a watch was down must still be picked up.
-func TestTargetsManager_targetsOverflowStressConverges(t *testing.T) {
+// changed while the manager is behind must still be picked up.
+func TestTargetsManager_slowTargetsWatchStressConverges(t *testing.T) {
 	if testing.Short() {
 		t.Skip("stress test")
 	}
@@ -215,9 +215,9 @@ func TestTargetsManager_targetsOverflowStressConverges(t *testing.T) {
 	}
 }
 
-// A match rule changed while the watch was down must be applied to targets
-// that are already connected.
-func TestTunnelServer_matchesOverflowReconciles(t *testing.T) {
+// A match rule changed while the watch is behind must be applied to targets that
+// are already connected.
+func TestTunnelServer_slowMatchesWatchReconciles(t *testing.T) {
 	t.Setenv(collstore.WatchBufferSizeEnv, "1")
 	st := testutil.NewTestStore(t)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -233,7 +233,7 @@ func TestTunnelServer_matchesOverflowReconciles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Overflow the watch before anything reads it.
+	// Exceed the watch buffer before anything reads it.
 	set := func(id string, i int) {
 		if _, err := st.Config.Set(ctx, "tunnel-target-matches", id, &config.TunnelTargetMatch{
 			ID: "^" + id + "$", Type: "GNMI", Config: types.TargetConfig{Outputs: []string{fmt.Sprint(i)}},
@@ -249,9 +249,9 @@ func TestTunnelServer_matchesOverflowReconciles(t *testing.T) {
 	go func() { defer close(done); ts.watchTunnelTargetMatches(ctx, ch) }()
 	has := func() bool { _, ok, _ := st.Config.Get(ctx, "targets", "r1"); return ok }
 	if !eventually(5*time.Second, has) {
-		t.Fatal("connected target was not matched after the overflow")
+		t.Fatal("connected target was not matched")
 	}
-	// The restarted watch must deliver later changes.
+	// The same watch must deliver later changes.
 	if _, _, err := st.Config.Delete(ctx, "tunnel-target-matches", "r1"); err != nil {
 		t.Fatal(err)
 	}

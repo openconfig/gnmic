@@ -30,7 +30,7 @@ func freeAddr(t *testing.T) string {
 }
 
 // Run a whole collector, change its config through the REST API with a watch
-// buffer small enough to overflow, check that it converges, and stop it.
+// buffer small enough to be exceeded, check that it converges, and stop it.
 func TestCollector_lifecycle(t *testing.T) {
 	t.Setenv(collstore.WatchBufferSizeEnv, "2")
 	ctx, cancel := context.WithCancel(context.Background())

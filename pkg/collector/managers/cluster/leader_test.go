@@ -120,8 +120,8 @@ func TestRunLeader_followsTargetEvents(t *testing.T) {
 	eventually(t, "t1 to be deleted from node2", func() bool { return api.got("t1") })
 }
 
-// Creates and deletes lost to an overflow must still reach the other members.
-func TestRunLeader_overflowRecoversCreatesAndDeletes(t *testing.T) {
+// Creates and deletes beyond the watch buffer must all reach the other members.
+func TestRunLeader_slowWatchHandlesCreatesAndDeletes(t *testing.T) {
 	t.Setenv(collstore.WatchBufferSizeEnv, "2")
 	api := &memberAPI{deleted: map[string]int{}, entered: make(chan struct{}), release: make(chan struct{})}
 	const n = 20
@@ -146,7 +146,7 @@ func TestRunLeader_overflowRecoversCreatesAndDeletes(t *testing.T) {
 		}
 	}
 	close(api.release)
-	eventually(t, "lost creates to be assigned", func() bool {
+	eventually(t, "creates to be assigned", func() bool {
 		got := ca.snapshot()
 		for i := range n {
 			if got[fmt.Sprintf("new%02d", i)] == "" {
@@ -155,7 +155,7 @@ func TestRunLeader_overflowRecoversCreatesAndDeletes(t *testing.T) {
 		}
 		return true
 	})
-	eventually(t, "lost deletes to reach node2", func() bool {
+	eventually(t, "deletes to reach node2", func() bool {
 		for i := range n {
 			if !api.got(fmt.Sprintf("old%02d", i)) {
 				return false

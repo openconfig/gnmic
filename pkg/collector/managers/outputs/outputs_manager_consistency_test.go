@@ -114,9 +114,9 @@ func TestOutputsManager_deleteThenRecreateKeepsNewConfig(t *testing.T) {
 	waitForOutputState(t, mgr, "out1", collstore.StateRunning)
 }
 
-// Processor updates lost to an overflow must reach the outputs that use the
-// processor once the watch restarts.
-func TestOutputsManager_processorsOverflowReappliesUpdates(t *testing.T) {
+// Processor updates beyond the watch buffer must all reach the outputs that use
+// the processors.
+func TestOutputsManager_slowWatchAppliesProcessorUpdates(t *testing.T) {
 	t.Setenv(collstore.WatchBufferSizeEnv, "2")
 	mgr, st, _, cancel := newOutputsTestManager(t)
 	out := &procOutput{updating: make(chan struct{}), unblock: make(chan struct{})}

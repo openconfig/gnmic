@@ -44,7 +44,8 @@ type sseEvent struct {
 //
 // The client receives an event stream where each event is a JSON-encoded
 // sseEvent. An initial snapshot of existing entries is sent first (as
-// "create" events), followed by live updates.
+// "create" events), followed by live updates. A client that falls behind may
+// receive only the latest change of each entry.
 func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 	kind := mux.Vars(r)["kind"]
 	if _, ok := validSSEKinds[kind]; !ok {
@@ -133,10 +134,9 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 }
 
 // endSSEStream reports why a store watch ended and lets the handler close the
-// stream. A watch ends on overflow (the client fell behind and events were
-// lost) or when the store closes. Keeping the stream open would leave the
-// client connected but receiving nothing, with no way to tell; closing it
-// makes the client reconnect and receive a fresh replay.
+// stream. A watch ends when the store closes. Keeping the stream open would
+// leave the client connected but receiving nothing, with no way to tell;
+// closing it makes the client reconnect and receive a fresh replay.
 func (s *Server) endSSEStream(ctx context.Context, w http.ResponseWriter, flusher http.Flusher, storeName string, ev *store.Event[any], ok bool) {
 	if ctx.Err() != nil {
 		return
