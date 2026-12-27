@@ -7,6 +7,10 @@ tags:
 
 ### Unreleased
 
+- Collector mode:
+
+    - Store watch buffer size defaults to 1024 and can be changed with `GNMIC_STORE_WATCH_BUFFER_SIZE`. The previous zestor default of 128 dropped or overflowed watches when a loader or apply wrote more than 128 objects at once.
+
 - Outputs:
 
     - Kafka: the default `kafka-version` is now `2.5.0`, matching the Kafka input. Previously the output inherited the Sarama client default. See [Kafka output](user_guide/outputs/kafka_output.md).
@@ -20,6 +24,7 @@ tags:
     - Fixed a deadlock between a subscription reading a leaf from the cache and an update to the same leaf. Both the subscription and later updates to that leaf blocked forever.
 
     - Fixed cache writes blocking forever when a client disconnected while the server was sending it a `ONCE` or `POLL` response, or the initial state of a `STREAM` subscription. The cache query kept waiting for the disconnected client while holding a lock on the leaf it was sending.
+
 - Formats:
 
     - The `event` and `flat` formats now include the gNMI extensions received in a subscribe response. Events have a new top level field `extensions`. Registered extensions are decoded when using `--proto-dir`, `--proto-file` and `--registered-extensions`.

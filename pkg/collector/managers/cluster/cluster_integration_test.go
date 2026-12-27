@@ -123,10 +123,10 @@ func TestElection_Campaign_acquiresLeaderLock(t *testing.T) {
 
 func TestClusterManager_reconcileAssignments_assignsTargets(t *testing.T) {
 	st := testutil.NewTestStore(t)
-	if _, err := st.Config.Set("targets", "router1", map[string]any{"name": "router1"}); err != nil {
+	if _, err := st.Config.Set(context.Background(), "targets", "router1", map[string]any{"name": "router1"}); err != nil {
 		t.Fatalf("seed target: %v", err)
 	}
-	if _, err := st.Config.Set("targets", "router2", map[string]any{"name": "router2"}); err != nil {
+	if _, err := st.Config.Set(context.Background(), "targets", "router2", map[string]any{"name": "router2"}); err != nil {
 		t.Fatalf("seed target: %v", err)
 	}
 

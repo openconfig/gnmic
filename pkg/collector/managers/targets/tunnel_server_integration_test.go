@@ -9,8 +9,8 @@ import (
 	"time"
 
 	"github.com/openconfig/gnmic/pkg/api/types"
-	"github.com/openconfig/gnmic/pkg/config"
 	"github.com/openconfig/gnmic/pkg/collector/managers/testutil"
+	"github.com/openconfig/gnmic/pkg/config"
 	"github.com/openconfig/grpctunnel/tunnel"
 )
 
@@ -21,7 +21,7 @@ func TestTunnelServer_startReturnsOnCancelWhenListenFails(t *testing.T) {
 	st := testutil.NewTestStore(t)
 
 	// a path that can never bind
-	if _, err := st.Config.Set("tunnel-server", "tunnel-server", &config.TunnelServer{
+	if _, err := st.Config.Set(context.Background(), "tunnel-server", "tunnel-server", &config.TunnelServer{
 		Address: "unix:///nonexistent-dir/tunnel.sock",
 	}); err != nil {
 		t.Fatalf("seed tunnel-server: %v", err)
@@ -60,7 +60,7 @@ func TestTunnelServer_startAndRegisterTarget(t *testing.T) {
 	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
 	sock := filepath.Join(sockDir, "tunnel.sock")
 
-	if _, err := st.Config.Set("tunnel-server", "tunnel-server", &config.TunnelServer{
+	if _, err := st.Config.Set(context.Background(), "tunnel-server", "tunnel-server", &config.TunnelServer{
 		Address: "unix://" + sock,
 	}); err != nil {
 		t.Fatalf("seed tunnel-server: %v", err)
@@ -73,7 +73,7 @@ func TestTunnelServer_startAndRegisterTarget(t *testing.T) {
 			Subscriptions: []string{"ifaces"},
 		},
 	}
-	if _, err := st.Config.Set("tunnel-target-matches", "policy", match); err != nil {
+	if _, err := st.Config.Set(context.Background(), "tunnel-target-matches", "policy", match); err != nil {
 		t.Fatalf("seed match: %v", err)
 	}
 	seedSubscription(t, st, "ifaces")
@@ -100,7 +100,7 @@ func TestTunnelServer_startAndRegisterTarget(t *testing.T) {
 		t.Fatalf("addTargetHandler: %v", err)
 	}
 
-	got, ok, err := st.Config.Get("targets", "srl1")
+	got, ok, err := st.Config.Get(context.Background(), "targets", "srl1")
 	if err != nil {
 		t.Fatalf("get target: %v", err)
 	}

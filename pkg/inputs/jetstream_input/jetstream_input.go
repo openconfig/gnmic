@@ -575,7 +575,7 @@ func (n *jetstreamInput) setName(name string, cfg *config) {
 }
 
 func (n *jetstreamInput) buildEventProcessors(logger *slog.Logger, eventProcessors []string) ([]formatters.EventProcessor, error) {
-	tcs, ps, acts, err := pkgutils.GetConfigMaps(n.store)
+	tcs, ps, acts, err := pkgutils.GetConfigMaps(context.Background(), n.store)
 	if err != nil {
 		return nil, err
 	}

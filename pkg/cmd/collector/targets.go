@@ -53,11 +53,11 @@ func newCollectorTargetsListCmd(gApp *app.App) *cobra.Command {
 		Short:        "list targets",
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			apiURL, err := getAPIServerURL(gApp.Store)
+			apiURL, err := getAPIServerURL(cmd.Context(), gApp.Store)
 			if err != nil {
 				return err
 			}
-			client, err := getAPIServerClient(gApp.Store)
+			client, err := getAPIServerClient(cmd.Context(), gApp.Store)
 			if err != nil {
 				return err
 			}
@@ -120,11 +120,11 @@ func newCollectorTargetsGetCmd(gApp *app.App) *cobra.Command {
 			if name == "" {
 				return fmt.Errorf("target name is required")
 			}
-			apiURL, err := getAPIServerURL(gApp.Store)
+			apiURL, err := getAPIServerURL(cmd.Context(), gApp.Store)
 			if err != nil {
 				return err
 			}
-			client, err := getAPIServerClient(gApp.Store)
+			client, err := getAPIServerClient(cmd.Context(), gApp.Store)
 			if err != nil {
 				return err
 			}
@@ -191,11 +191,11 @@ func newCollectorTargetsSetCmd(gApp *app.App) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			client, err := getAPIServerClient(gApp.Store)
+			client, err := getAPIServerClient(cmd.Context(), gApp.Store)
 			if err != nil {
 				return err
 			}
-			apiURL, err := getAPIServerURL(gApp.Store)
+			apiURL, err := getAPIServerURL(cmd.Context(), gApp.Store)
 			if err != nil {
 				return err
 			}
@@ -230,11 +230,11 @@ func newCollectorTargetsDeleteCmd(gApp *app.App) *cobra.Command {
 			if name == "" {
 				return fmt.Errorf("target name is required")
 			}
-			apiURL, err := getAPIServerURL(gApp.Store)
+			apiURL, err := getAPIServerURL(cmd.Context(), gApp.Store)
 			if err != nil {
 				return err
 			}
-			client, err := getAPIServerClient(gApp.Store)
+			client, err := getAPIServerClient(cmd.Context(), gApp.Store)
 			if err != nil {
 				return err
 			}

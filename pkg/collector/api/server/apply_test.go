@@ -5,6 +5,7 @@ package apiserver
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"errors"
 	"io"
 	"net/http"
@@ -55,7 +56,7 @@ func TestApplyRejectsInvalidReplacements(t *testing.T) {
 			s := newApplyTestServer(t)
 			defer s.store.Config.Close()
 			seedApply(t, s)
-			before, err := s.store.Config.GetAll()
+			before, err := s.store.Config.GetAll(context.Background())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -64,7 +65,7 @@ func TestApplyRejectsInvalidReplacements(t *testing.T) {
 			if resp.StatusCode != http.StatusBadRequest {
 				t.Errorf("got %d, want 400", resp.StatusCode)
 			}
-			after, err := s.store.Config.GetAll()
+			after, err := s.store.Config.GetAll(context.Background())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -77,10 +78,10 @@ func TestApplyRejectsInvalidReplacements(t *testing.T) {
 
 func seedApply(t *testing.T, s *Server) {
 	t.Helper()
-	if _, err := s.store.Config.Set("outputs", "old", map[string]any{"type": "file"}); err != nil {
+	if _, err := s.store.Config.Set(context.Background(), "outputs", "old", map[string]any{"type": "file"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.store.Config.Set("targets", "r", &types.TargetConfig{Name: "r", Address: "old:1"}); err != nil {
+	if _, err := s.store.Config.Set(context.Background(), "targets", "r", &types.TargetConfig{Name: "r", Address: "old:1"}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -102,7 +103,7 @@ func TestApplyReplacementAndReset(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("replacement returned %d", resp.StatusCode)
 	}
-	cfg, err := s.store.Config.GetAll()
+	cfg, err := s.store.Config.GetAll(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,7 +121,7 @@ func TestApplyReplacementAndReset(t *testing.T) {
 		t.Fatalf("reset returned %d", resp.StatusCode)
 	}
 	for kind := range cfg {
-		if n, err := s.store.Config.Count(kind); err != nil || n != 0 {
+		if n, err := s.store.Config.Count(context.Background(), kind); err != nil || n != 0 {
 			t.Errorf("after reset %s count=%d err=%v", kind, n, err)
 		}
 	}
@@ -146,7 +147,7 @@ func TestApplyCorruptGzip(t *testing.T) {
 	if rec.Code != http.StatusBadRequest {
 		t.Errorf("corrupt gzip returned %d", rec.Code)
 	}
-	if _, ok, _ := s.store.Config.Get("outputs", "old"); !ok {
+	if _, ok, _ := s.store.Config.Get(context.Background(), "outputs", "old"); !ok {
 		t.Fatal("truncated gzip reset the configuration")
 	}
 }
@@ -156,14 +157,14 @@ type failingApplyStore struct {
 	beforeFailure func()
 }
 
-func (s *failingApplyStore) Set(kind, name string, v any) (bool, error) {
+func (s *failingApplyStore) Set(ctx context.Context, kind, name string, v any) (zstore.SetResult, error) {
 	if kind == "tunnel-target-matches" {
 		if s.beforeFailure != nil {
 			s.beforeFailure()
 		}
-		return false, errors.New("injected final write failure")
+		return zstore.SetUnchanged, errors.New("injected final write failure")
 	}
-	return s.Store.Set(kind, name, v)
+	return s.Store.Set(ctx, kind, name, v)
 }
 
 const failingReplacement = `{
@@ -182,31 +183,31 @@ func TestApplyFailedWrite(t *testing.T) {
 	if resp.StatusCode != http.StatusInternalServerError {
 		t.Fatalf("got %d", resp.StatusCode)
 	}
-	if v, ok, _ := s.store.Config.Get("targets", "r"); !ok || v.(*types.TargetConfig).Address != "old:1" {
+	if v, ok, _ := s.store.Config.Get(context.Background(), "targets", "r"); !ok || v.(*types.TargetConfig).Address != "old:1" {
 		t.Error("target was not restored")
 	}
-	if _, ok, _ := s.store.Config.Get("outputs", "old"); !ok {
+	if _, ok, _ := s.store.Config.Get(context.Background(), "outputs", "old"); !ok {
 		t.Error("old output removed")
 	}
-	if _, ok, _ := s.store.Config.Get("subscriptions", "s"); ok {
+	if _, ok, _ := s.store.Config.Get(context.Background(), "subscriptions", "s"); ok {
 		t.Error("new subscription left behind")
 	}
 }
 
 type failDeleteStore struct{ zstore.Store[any] }
 
-func (s failDeleteStore) Delete(kind, name string) (bool, any, error) {
+func (s failDeleteStore) Delete(ctx context.Context, kind, name string) (bool, any, error) {
 	if kind == "outputs" && name == "old" {
 		return false, nil, errors.New("injected delete failure")
 	}
-	return s.Store.Delete(kind, name)
+	return s.Store.Delete(ctx, kind, name)
 }
 
 func TestApplyFailedDelete(t *testing.T) {
 	s := newApplyTestServer(t)
 	defer s.store.Config.Close()
 	seedApply(t, s)
-	before, err := s.store.Config.GetAll()
+	before, err := s.store.Config.GetAll(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -216,7 +217,7 @@ func TestApplyFailedDelete(t *testing.T) {
 	if resp.StatusCode != http.StatusInternalServerError {
 		t.Fatalf("got %d", resp.StatusCode)
 	}
-	after, err := s.store.Config.GetAll()
+	after, err := s.store.Config.GetAll(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -232,7 +233,7 @@ func TestApplyRollbackConflict(t *testing.T) {
 	raw := s.store.Config
 	newer := &types.TargetConfig{Name: "r", Address: "discovered:1"}
 	s.store.Config = &failingApplyStore{Store: raw, beforeFailure: func() {
-		if _, err := raw.Set("targets", "r", newer); err != nil {
+		if _, err := raw.Set(context.Background(), "targets", "r", newer); err != nil {
 			t.Fatal(err)
 		}
 	}}
@@ -245,10 +246,10 @@ func TestApplyRollbackConflict(t *testing.T) {
 	if err != nil || !strings.Contains(string(message), "configuration changed concurrently") {
 		t.Fatalf("rollback conflict missing in response: %s, %v", message, err)
 	}
-	if v, ok, _ := raw.Get("targets", "r"); !ok || v != newer {
+	if v, ok, _ := raw.Get(context.Background(), "targets", "r"); !ok || v != newer {
 		t.Fatal("rollback overwrote a concurrent change")
 	}
-	if _, ok, _ := raw.Get("subscriptions", "s"); ok {
+	if _, ok, _ := raw.Get(context.Background(), "subscriptions", "s"); ok {
 		t.Error("rollback abandoned unrelated changes")
 	}
 }
@@ -290,7 +291,7 @@ func TestApplyConcurrentPatch(t *testing.T) {
 	if a, p := <-applyDone, <-patchDone; a != 500 || p != 200 {
 		t.Fatalf("apply %d PATCH %d", a, p)
 	}
-	v, _, _ := s.store.Config.Get("targets", "r")
+	v, _, _ := s.store.Config.Get(context.Background(), "targets", "r")
 	tc := v.(*types.TargetConfig)
 	if tc.Address != "old:1" || !reflect.DeepEqual(tc.Outputs, []string{"old"}) {
 		t.Fatal("lost PATCH or failed to roll back")

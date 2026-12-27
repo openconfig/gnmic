@@ -918,7 +918,7 @@ func (o *otlpOutput) validateConfig(c *config) error {
 }
 
 func (o *otlpOutput) buildEventProcessors(cfg *config) ([]formatters.EventProcessor, error) {
-	tcs, ps, acts, err := gutils.GetConfigMaps(o.store)
+	tcs, ps, acts, err := gutils.GetConfigMaps(context.Background(), o.store)
 	if err != nil {
 		return nil, err
 	}

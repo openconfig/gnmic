@@ -9,6 +9,7 @@
 package collector
 
 import (
+	"context"
 	"crypto/tls"
 	"fmt"
 	"net/http"
@@ -44,8 +45,8 @@ func New(gApp *app.App) *cobra.Command {
 	return cmd
 }
 
-func getAPIServerURL(store store.Store[any]) (string, error) {
-	apiServerConfig, ok, err := store.Get("api-server", "api-server")
+func getAPIServerURL(ctx context.Context, store store.Store[any]) (string, error) {
+	apiServerConfig, ok, err := store.Get(ctx, "api-server", "api-server")
 	if err != nil {
 		return "", err
 	}
@@ -65,8 +66,8 @@ func getAPIServerURL(store store.Store[any]) (string, error) {
 	return "http://" + apiCfg.Address, nil
 }
 
-func getAPIServerClient(store store.Store[any]) (*http.Client, error) {
-	apiServerConfig, ok, err := store.Get("api-server", "api-server")
+func getAPIServerClient(ctx context.Context, store store.Store[any]) (*http.Client, error) {
+	apiServerConfig, ok, err := store.Get(ctx, "api-server", "api-server")
 	if err != nil {
 		return nil, err
 	}

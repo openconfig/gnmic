@@ -7,6 +7,7 @@ package apiserver
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -594,7 +595,7 @@ func TestServer_ConfigTunnelTargetMatchesHTTP(t *testing.T) {
 
 func TestServer_StartStop_TCPListener(t *testing.T) {
 	s := newTestServer(t)
-	if _, err := s.store.Config.Set("api-server", "api-server", &config.APIServer{Address: "127.0.0.1:0"}); err != nil {
+	if _, err := s.store.Config.Set(context.Background(), "api-server", "api-server", &config.APIServer{Address: "127.0.0.1:0"}); err != nil {
 		t.Fatalf("Set api-server: %v", err)
 	}
 	var wg sync.WaitGroup

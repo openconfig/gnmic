@@ -55,11 +55,11 @@ func newCollectorSubscriptionsListCmd(gApp *app.App) *cobra.Command {
 		Short:        "list subscriptions",
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			apiURL, err := getAPIServerURL(gApp.Store)
+			apiURL, err := getAPIServerURL(cmd.Context(), gApp.Store)
 			if err != nil {
 				return err
 			}
-			client, err := getAPIServerClient(gApp.Store)
+			client, err := getAPIServerClient(cmd.Context(), gApp.Store)
 			if err != nil {
 				return err
 			}
@@ -130,11 +130,11 @@ func newCollectorSubscriptionsGetCmd(gApp *app.App) *cobra.Command {
 			if name == "" {
 				return fmt.Errorf("subscription name is required")
 			}
-			apiURL, err := getAPIServerURL(gApp.Store)
+			apiURL, err := getAPIServerURL(cmd.Context(), gApp.Store)
 			if err != nil {
 				return err
 			}
-			client, err := getAPIServerClient(gApp.Store)
+			client, err := getAPIServerClient(cmd.Context(), gApp.Store)
 			if err != nil {
 				return err
 			}
@@ -200,11 +200,11 @@ func newCollectorSubscriptionsSetCmd(gApp *app.App) *cobra.Command {
 				return err
 			}
 
-			client, err := getAPIServerClient(gApp.Store)
+			client, err := getAPIServerClient(cmd.Context(), gApp.Store)
 			if err != nil {
 				return err
 			}
-			apiURL, err := getAPIServerURL(gApp.Store)
+			apiURL, err := getAPIServerURL(cmd.Context(), gApp.Store)
 			if err != nil {
 				return err
 			}
@@ -240,11 +240,11 @@ func newCollectorSubscriptionsDeleteCmd(gApp *app.App) *cobra.Command {
 			if name == "" {
 				return fmt.Errorf("subscription name is required")
 			}
-			apiURL, err := getAPIServerURL(gApp.Store)
+			apiURL, err := getAPIServerURL(cmd.Context(), gApp.Store)
 			if err != nil {
 				return err
 			}
-			client, err := getAPIServerClient(gApp.Store)
+			client, err := getAPIServerClient(cmd.Context(), gApp.Store)
 			if err != nil {
 				return err
 			}

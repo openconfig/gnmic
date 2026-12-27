@@ -10,6 +10,7 @@ package config
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -1106,13 +1107,13 @@ func TestToStore(t *testing.T) {
 	c.TunnelServer = &TunnelServer{Address: ":57401"}
 
 	st := gomap.NewMemStore(zstore.StoreOptions[any]{})
-	if err := c.ToStore(st); err != nil {
+	if err := c.ToStore(t.Context(), st); err != nil {
 		t.Fatalf("ToStore() failed: %v", err)
 	}
-	if got, ok, err := st.Get("targets", "t1"); err != nil || !ok || got.(*types.TargetConfig).Address != "127.0.0.1:57400" {
+	if got, ok, err := st.Get(context.Background(), "targets", "t1"); err != nil || !ok || got.(*types.TargetConfig).Address != "127.0.0.1:57400" {
 		t.Fatalf("stored target = %#v, ok=%v, err=%v", got, ok, err)
 	}
-	if got, ok, err := st.Get("global-flags", "global-flags"); err != nil || !ok || got.(GlobalFlags).Encoding != "json" {
+	if got, ok, err := st.Get(context.Background(), "global-flags", "global-flags"); err != nil || !ok || got.(GlobalFlags).Encoding != "json" {
 		t.Fatalf("stored globals = %#v, ok=%v, err=%v", got, ok, err)
 	}
 }
@@ -1561,7 +1562,7 @@ func TestTargetsHelpers(t *testing.T) {
 	}
 
 	st := gomap.NewMemStore(zstore.StoreOptions[any]{})
-	if _, err := st.Set("global-flags", "global-flags", GlobalFlags{
+	if _, err := st.Set(context.Background(), "global-flags", "global-flags", GlobalFlags{
 		Username: "global-user",
 		Password: "global-pass",
 		Port:     "57400",
@@ -1571,7 +1572,7 @@ func TestTargetsHelpers(t *testing.T) {
 		t.Fatal(err)
 	}
 	tc = &types.TargetConfig{Name: "t1", Address: "127.0.0.1"}
-	if err := SetTargetConfigDefaults(st, tc); err != nil {
+	if err := SetTargetConfigDefaults(t.Context(), st, tc); err != nil {
 		t.Fatalf("SetTargetConfigDefaults() failed: %v", err)
 	}
 	if tc.Address != "127.0.0.1:57400" || tc.Username == nil || *tc.Username != "global-user" {
@@ -1579,7 +1580,7 @@ func TestTargetsHelpers(t *testing.T) {
 	}
 	t.Setenv("TARGET_HOST", "localhost")
 	tc = &types.TargetConfig{Name: "t2", Address: "${TARGET_HOST}"}
-	if err := SetTargetConfigDefaultsExpandEnv(st, tc); err != nil {
+	if err := SetTargetConfigDefaultsExpandEnv(t.Context(), st, tc); err != nil {
 		t.Fatalf("SetTargetConfigDefaultsExpandEnv() failed: %v", err)
 	}
 	if !strings.HasPrefix(tc.Address, "localhost:") {

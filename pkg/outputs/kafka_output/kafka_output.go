@@ -150,7 +150,7 @@ func (k *kafkaOutput) String() string {
 }
 
 func (k *kafkaOutput) buildEventProcessors(logger *slog.Logger, eventProcessors []string) ([]formatters.EventProcessor, error) {
-	tcs, ps, acts, err := pkgutils.GetConfigMaps(k.store)
+	tcs, ps, acts, err := pkgutils.GetConfigMaps(context.Background(), k.store)
 	if err != nil {
 		return nil, err
 	}

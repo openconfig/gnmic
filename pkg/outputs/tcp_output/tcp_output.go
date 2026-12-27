@@ -92,7 +92,7 @@ type config struct {
 }
 
 func (t *tcpOutput) buildEventProcessors(logger *slog.Logger, eventProcessors []string) ([]formatters.EventProcessor, error) {
-	tcs, ps, acts, err := gutils.GetConfigMaps(t.store)
+	tcs, ps, acts, err := gutils.GetConfigMaps(context.Background(), t.store)
 	if err != nil {
 		return nil, err
 	}

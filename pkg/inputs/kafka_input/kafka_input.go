@@ -510,7 +510,7 @@ func (k *KafkaInput) setName(name string, cfg *config) {
 }
 
 func (k *KafkaInput) buildEventProcessors(logger *slog.Logger, eventProcessors []string) ([]formatters.EventProcessor, error) {
-	tcs, ps, acts, err := pkgutils.GetConfigMaps(k.store)
+	tcs, ps, acts, err := pkgutils.GetConfigMaps(context.Background(), k.store)
 	if err != nil {
 		return nil, err
 	}

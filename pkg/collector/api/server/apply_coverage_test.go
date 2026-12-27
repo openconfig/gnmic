@@ -3,6 +3,7 @@
 package apiserver
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -42,7 +43,7 @@ func TestApplyDecodeAndTransportErrors(t *testing.T) {
 			if rec.Code != http.StatusBadRequest {
 				t.Fatalf("got %d, want 400: %s", rec.Code, rec.Body.String())
 			}
-			if _, ok, _ := s.store.Config.Get("outputs", "old"); !ok {
+			if _, ok, _ := s.store.Config.Get(context.Background(), "outputs", "old"); !ok {
 				t.Fatal("failed apply mutated stored configuration")
 			}
 		})
@@ -67,7 +68,7 @@ func TestApplyValidationBranches(t *testing.T) {
 				b, _ := io.ReadAll(resp.Body)
 				t.Fatalf("got %d, want 400: %s", resp.StatusCode, b)
 			}
-			if _, ok, _ := s.store.Config.Get("outputs", "old"); !ok {
+			if _, ok, _ := s.store.Config.Get(context.Background(), "outputs", "old"); !ok {
 				t.Fatal("invalid request changed stored configuration")
 			}
 		})
@@ -108,13 +109,13 @@ func TestApplyValidationBranches(t *testing.T) {
 
 type failGetAllStore struct{ zstore.Store[any] }
 
-func (s failGetAllStore) GetAll() (map[string]map[string]any, error) {
+func (s failGetAllStore) GetAll(context.Context) (map[string]map[string]any, error) {
 	return nil, errors.New("injected getall failure")
 }
 
 type failGetStore struct{ zstore.Store[any] }
 
-func (s failGetStore) Get(kind, name string) (any, bool, error) {
+func (s failGetStore) Get(_ context.Context, kind, name string) (any, bool, error) {
 	return nil, false, errors.New("injected get failure")
 }
 
@@ -218,7 +219,7 @@ func TestApplyGRPCKeepaliveRoundTrip(t *testing.T) {
 		got, _ := io.ReadAll(resp.Body)
 		t.Fatalf("reapply GET snapshot: %d %s", resp.StatusCode, got)
 	}
-	v, ok, err := s.store.Config.Get("targets", "r")
+	v, ok, err := s.store.Config.Get(context.Background(), "targets", "r")
 	if err != nil || !ok {
 		t.Fatalf("get target: ok=%v err=%v", ok, err)
 	}
@@ -231,7 +232,7 @@ func TestApplyGRPCKeepaliveRoundTrip(t *testing.T) {
 func TestApplyConcurrentAssignmentAndProcessorDelete(t *testing.T) {
 	s := newTestServer(t)
 	seedApply(t, s)
-	if _, err := s.store.Config.Set("processors", "p1", map[string]any{"event-drop": map[string]any{}}); err != nil {
+	if _, err := s.store.Config.Set(context.Background(), "processors", "p1", map[string]any{"event-drop": map[string]any{}}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -285,10 +286,10 @@ func TestApplyConcurrentAssignmentAndProcessorDelete(t *testing.T) {
 	if a, d := <-assignDone, <-deleteDone; a != http.StatusOK || d != http.StatusOK {
 		t.Fatalf("assignment %d processor delete %d", a, d)
 	}
-	if _, ok, _ := s.store.Config.Get("assignments", "r"); !ok {
+	if _, ok, _ := s.store.Config.Get(context.Background(), "assignments", "r"); !ok {
 		t.Fatal("assignment was lost")
 	}
-	if _, ok, _ := s.store.Config.Get("processors", "p1"); ok {
+	if _, ok, _ := s.store.Config.Get(context.Background(), "processors", "p1"); ok {
 		t.Fatal("processor delete did not run after apply")
 	}
 }

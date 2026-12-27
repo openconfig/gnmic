@@ -126,17 +126,26 @@ func newManagedTarget(name string, cfg *types.TargetConfig, tunServer *tunnel.Se
 		cfg:                  cfg,
 		T:                    nt,
 		tunServer:            tunServer,
-		outputs:              make(map[string]struct{}, len(cfg.Outputs)),
 		mu:                   new(sync.Mutex),
 		readersCfn:           make(map[string]context.CancelFunc),
 		readersDone:          make(map[string]chan struct{}),
 		appliedSubscriptions: make([]string, 0, len(cfg.Subscriptions)),
 	}
-	for _, output := range cfg.Outputs {
-		mt.outputs[output] = struct{}{}
-	}
+	mt.setOutputs(cfg.Outputs)
 	mt.setEventTags(cfg.EventTags)
 	return mt
+}
+
+// setOutputs replaces the set of outputs the target's updates are sent to.
+// No outputs means all of them, so an empty list must leave an empty set: a
+// set of the currently configured outputs would miss the ones added later.
+// Callers must hold mt.Lock, except newManagedTarget which is not yet
+// published.
+func (mt *ManagedTarget) setOutputs(names []string) {
+	mt.outputs = make(map[string]struct{}, len(names))
+	for _, name := range names {
+		mt.outputs[name] = struct{}{}
+	}
 }
 
 // setEventTags clones tags once and installs the snapshot on both the live
@@ -237,18 +246,22 @@ func (tm *TargetsManager) Start(locker lockers.Locker, wg *sync.WaitGroup) error
 			tm.logger.Error("failed to start tunnel server", "error", err)
 		}
 	}()
+	watchCtx, watchCancel := context.WithCancel(tm.ctx)
 	tm.logger.Info("starting targets watcher")
-	targetsCh, targetsCancel, err := tm.store.Config.Watch("targets", store.WithInitialReplay[any]())
+	targetsCh, err := tm.store.Config.Watch(watchCtx, "targets", store.WithInitialReplay[any](), collstore.WatchBufferOption())
 	if err != nil {
+		watchCancel()
 		return err
 	}
 	tm.logger.Info("starting subscriptions watcher")
-	subscriptionsCh, subscriptionsCancel, err := tm.store.Config.Watch("subscriptions", store.WithInitialReplay[any]())
+	subscriptionsCh, err := tm.store.Config.Watch(watchCtx, "subscriptions", store.WithInitialReplay[any](), collstore.WatchBufferOption())
 	if err != nil {
+		watchCancel()
 		return err
 	}
-	cfg, ok, err := tm.store.Config.Get("loader", "loader")
+	cfg, ok, err := tm.store.Config.Get(tm.storeCtx(), "loader", "loader")
 	if err != nil {
+		watchCancel()
 		return fmt.Errorf("failed to get loader config: %w", err)
 	}
 	var loaderCfn context.CancelFunc
@@ -257,16 +270,18 @@ func (tm *TargetsManager) Start(locker lockers.Locker, wg *sync.WaitGroup) error
 		if ok && len(loaderCfg) > 0 {
 			loader, err := tm.initLoader(loaderCfg)
 			if err != nil {
+				watchCancel()
 				return err
 			}
 			err = loader.Init(tm.ctx, loaderCfg,
 				tm.logger,
 				loaders.WithRegistry(tm.reg),
 				loaders.WithTargetsDefaults(func(tc *types.TargetConfig) error {
-					return config.SetTargetConfigDefaultsExpandEnv(tm.store.Config, tc)
+					return config.SetTargetConfigDefaultsExpandEnv(tm.storeCtx(), tm.store.Config, tc)
 				}),
 			)
 			if err != nil {
+				watchCancel()
 				return err
 			}
 			tm.logger.Info("starting loader", "loader", loader)
@@ -277,34 +292,28 @@ func (tm *TargetsManager) Start(locker lockers.Locker, wg *sync.WaitGroup) error
 		}
 	}
 
-	var assignmentsCancel func()
 	var assignmentsCh <-chan *store.Event[any]
 	if clustering != nil {
 		tm.logger.Info("clustering is enabled", "clustering", clustering)
 		// watch assignments
-		assignmentsCh, assignmentsCancel, err = tm.store.Config.Watch("assignments", store.WithInitialReplay[any]()) // TODO: no initial replay ?
+		assignmentsCh, err = tm.store.Config.Watch(watchCtx, "assignments", store.WithInitialReplay[any](), collstore.WatchBufferOption()) // TODO: no initial replay ?
 		if err != nil {
 			if loaderCfn != nil {
 				loaderCfn()
 			}
-			subscriptionsCancel()
-			targetsCancel()
+			watchCancel()
 			return fmt.Errorf("failed to watch assignments: %w", err)
 		}
 	}
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		defer targetsCancel()
-		defer subscriptionsCancel()
+		defer watchCancel()
 		defer func() {
 			if loaderCfn != nil {
 				loaderCfn()
 			}
 		}()
-		if clustering != nil {
-			defer assignmentsCancel()
-		}
 		reconcileTicker := time.NewTicker(tm.reconcileInterval)
 		defer reconcileTicker.Stop()
 		for {
@@ -312,8 +321,22 @@ func (tm *TargetsManager) Start(locker lockers.Locker, wg *sync.WaitGroup) error
 			case <-tm.ctx.Done():
 				return
 			case ev, ok := <-targetsCh:
-				if !ok {
-					return
+				if !ok || ev.EventType == store.EventTypeError {
+					if watchCtx.Err() != nil {
+						return
+					}
+					tm.logger.Warn("targets watch ended, restarting", "error", watchEventErr(ev, ok))
+					// No replay: reconcile lists the store after the new
+					// watch is registered, so no write is missed, and replay
+					// would only re-apply every target a second time.
+					var err error
+					targetsCh, err = tm.store.Config.Watch(watchCtx, "targets", collstore.WatchBufferOption())
+					if err != nil {
+						tm.logger.Error("failed to restart targets watch", "error", err)
+						return
+					}
+					tm.reconcile()
+					continue
 				}
 				tm.logger.Debug("got target event", "eventType", ev.EventType, "name", ev.Name)
 				if !tm.amIAssigned(ev.Name) {
@@ -324,7 +347,11 @@ func (tm *TargetsManager) Start(locker lockers.Locker, wg *sync.WaitGroup) error
 				}
 				switch ev.EventType {
 				case store.EventTypeCreate, store.EventTypeUpdate:
-					cfg := ev.Object.(*types.TargetConfig)
+					cfg, ok := ev.Object.(*types.TargetConfig)
+					if !ok {
+						tm.logger.Error("ignoring target event with unexpected config type", "name", ev.Name, "type", reflect.TypeOf(ev.Object))
+						continue
+					}
 					tm.apply(ev.Name, cfg)
 					tm.stats.targetUPMetric.WithLabelValues(ev.Name).Set(1)
 				case store.EventTypeDelete:
@@ -334,8 +361,23 @@ func (tm *TargetsManager) Start(locker lockers.Locker, wg *sync.WaitGroup) error
 					tm.remove(ev.Name)
 				}
 			case ev, ok := <-subscriptionsCh:
-				if !ok {
-					return
+				if !ok || ev.EventType == store.EventTypeError {
+					if watchCtx.Err() != nil {
+						return
+					}
+					tm.logger.Warn("subscriptions watch ended, restarting", "error", watchEventErr(ev, ok))
+					// A replay would restart every subscription on every
+					// target and could not report deletes missed while the
+					// watch was down. Re-watch, then reconcile against the
+					// store.
+					var err error
+					subscriptionsCh, err = tm.store.Config.Watch(watchCtx, "subscriptions", collstore.WatchBufferOption())
+					if err != nil {
+						tm.logger.Error("failed to restart subscriptions watch", "error", err)
+						return
+					}
+					tm.reconcileSubscriptions()
+					continue
 				}
 				tm.logger.Info("got subscription event", "event", ev, "objectType", reflect.TypeOf(ev.Object))
 				cfg, ok := ev.Object.(*types.SubscriptionConfig)
@@ -351,8 +393,19 @@ func (tm *TargetsManager) Start(locker lockers.Locker, wg *sync.WaitGroup) error
 					tm.removeSubscription(ev.Name)
 				}
 			case ev, ok := <-assignmentsCh:
-				if !ok {
-					return
+				if !ok || ev.EventType == store.EventTypeError {
+					if watchCtx.Err() != nil {
+						return
+					}
+					tm.logger.Warn("assignments watch ended, restarting", "error", watchEventErr(ev, ok))
+					var err error
+					assignmentsCh, err = tm.store.Config.Watch(watchCtx, "assignments", store.WithInitialReplay[any](), collstore.WatchBufferOption())
+					if err != nil {
+						tm.logger.Error("failed to restart assignments watch", "error", err)
+						return
+					}
+					tm.reconcile()
+					continue
 				}
 				tm.logger.Info("got assignment event", "event", ev)
 				switch ev.EventType {
@@ -431,7 +484,7 @@ func (tm *TargetsManager) apply(name string, cfg *types.TargetConfig) {
 				tm.logger.Info("subscriptions removed", "name", name, "removed", removed)
 				for _, sub := range added {
 					tm.logger.Info("starting target subscription", "name", sub, "target", name)
-					cfg, exists, err := tm.store.Config.Get("subscriptions", sub)
+					cfg, exists, err := tm.store.Config.Get(tm.storeCtx(), "subscriptions", sub)
 					if err != nil {
 						tm.logger.Error("failed to get subscription", "name", sub, "target", name, "error", err)
 						continue
@@ -440,14 +493,17 @@ func (tm *TargetsManager) apply(name string, cfg *types.TargetConfig) {
 						tm.logger.Error("subscription not found", "name", sub, "target", name)
 						continue
 					}
-					scfg := cfg.(*types.SubscriptionConfig)
-					scfg.Name = sub
+					stored, ok := cfg.(*types.SubscriptionConfig)
+					if !ok {
+						tm.logger.Error("malformed subscription config", "name", sub, "target", name)
+						continue
+					}
 					mt.appliedSubscriptions = append(mt.appliedSubscriptions, sub)
 					if !tm.acceptsSubscriptions(name) {
 						tm.logger.Info("target not connected, subscription starts with the target", "name", sub, "target", name)
 						continue
 					}
-					err = tm.startTargetSubscription(mt, scfg)
+					err = tm.startTargetSubscription(mt, sub, stored)
 					if err != nil {
 						tm.logger.Error("failed to start target subscription", "name", sub, "target", name, "error", err)
 						continue
@@ -472,18 +528,7 @@ func (tm *TargetsManager) apply(name string, cfg *types.TargetConfig) {
 		// outputs
 		if !reflect.DeepEqual(mt.T.Config.Outputs, cfg.Outputs) {
 			tm.logger.Info("outputs changed", "name", name, "old", mt.T.Config.Outputs, "new", cfg.Outputs)
-			if added, removed := tm.compareOutputs(mt.T.Config, cfg); len(added) > 0 || len(removed) > 0 {
-				tm.logger.Info("outputs added", "name", name, "added", added)
-				tm.logger.Info("outputs removed", "name", name, "removed", removed)
-				for _, output := range added {
-					mt.outputs[output] = struct{}{}
-				}
-				for _, output := range removed {
-					delete(mt.outputs, output)
-				}
-			} else {
-				tm.logger.Info("outputs unchanged", "name", name, "old", mt.T.Config.Outputs, "new", cfg.Outputs)
-			}
+			mt.setOutputs(cfg.Outputs)
 			mt.T.Config.Outputs = cfg.Outputs
 		} else {
 			tm.logger.Info("outputs unchanged", "name", name, "old", mt.T.Config.Outputs, "new", cfg.Outputs)
@@ -505,7 +550,10 @@ func (tm *TargetsManager) apply(name string, cfg *types.TargetConfig) {
 		mt.setLastError(err.Error())
 		tm.setTargetState(name, collstore.StateFailed)
 	}
-	mt.T.Config = cfg
+	// cfg is the stored value: keep a copy, since the in-place edits above
+	// (mt.T.Config.Subscriptions = ...) would otherwise write into the store.
+	mt.T.Config = cfg.DeepCopy()
+	mt.setOutputs(cfg.Outputs)
 	mt.setEventTags(cfg.EventTags)
 	err = tm.start(mt)
 	if err != nil {
@@ -754,7 +802,7 @@ func (tm *TargetsManager) start(mt *ManagedTarget) error {
 		cfg := tm.subscriptions[sub]
 		tm.mu.RUnlock()
 		if cfg == nil {
-			obj, exists, err := tm.store.Config.Get("subscriptions", sub)
+			obj, exists, err := tm.store.Config.Get(tm.storeCtx(), "subscriptions", sub)
 			if err != nil {
 				tm.logger.Error("failed to get subscription", "name", sub, "target", mt.Name, "error", err)
 				continue
@@ -766,8 +814,7 @@ func (tm *TargetsManager) start(mt *ManagedTarget) error {
 			c := obj.(*types.SubscriptionConfig)
 			cfg = c
 		}
-		cfg.Name = sub
-		err = tm.startTargetSubscription(mt, cfg)
+		err = tm.startTargetSubscription(mt, sub, cfg)
 		if err != nil {
 			tm.logger.Error("failed to start target subscription", "name", sub, "target", mt.Name, "error", err)
 			continue
@@ -865,7 +912,7 @@ func (tm *TargetsManager) remove(name string) {
 		// once it is out of tm.targets.
 		mt.Unlock()
 	}
-	tm.store.State.Delete(collstore.KindTargets, name)
+	tm.store.State.Delete(tm.storeCtx(), collstore.KindTargets, name)
 	// The target is gone from tm.targets, so the periodic metrics updater will
 	// not recreate its series; drop them now instead of leaving phantom series.
 	tm.deleteTargetMetrics(name)
@@ -883,13 +930,13 @@ func (tm *TargetsManager) remove(name string) {
 // from it. It catches up on target and assignment events the store's watch
 // channels dropped. It runs on the event loop.
 func (tm *TargetsManager) reconcile() {
-	cfgs, err := tm.store.Config.List("targets")
+	cfgs, err := tm.store.Config.List(tm.storeCtx(), "targets")
 	if err != nil {
 		tm.logger.Error("reconcile: failed to list targets", "error", err)
 		return
 	}
 	if tm.incluster {
-		assigned, err := tm.store.Config.Keys("assignments")
+		assigned, err := tm.store.Config.Keys(tm.storeCtx(), "assignments")
 		if err != nil {
 			tm.logger.Error("reconcile: failed to list assignments", "error", err)
 			return
@@ -944,6 +991,43 @@ func runningConfigEqual(mt *ManagedTarget, cfg *types.TargetConfig) bool {
 	return mt.T != nil && mt.T.Config.Equal(cfg)
 }
 
+// reconcileSubscriptions brings the running subscriptions in line with the
+// store after the subscriptions watch ended: it removes subscriptions deleted
+// while the watch was down and applies created or changed ones. Unchanged
+// subscriptions keep running. It runs on the event loop.
+func (tm *TargetsManager) reconcileSubscriptions() {
+	cfgs, err := tm.store.Config.List(tm.storeCtx(), "subscriptions")
+	if err != nil {
+		tm.logger.Error("reconcile: failed to list subscriptions", "error", err)
+		return
+	}
+	tm.mu.RLock()
+	known := make(map[string]types.SubscriptionConfig, len(tm.subscriptions))
+	for name, cfg := range tm.subscriptions {
+		known[name] = *cfg
+	}
+	tm.mu.RUnlock()
+	for name := range known {
+		if _, ok := cfgs[name]; !ok {
+			tm.logger.Info("reconcile: removing deleted subscription", "name", name)
+			tm.removeSubscription(name)
+		}
+	}
+	for name, obj := range cfgs {
+		cfg, ok := obj.(*types.SubscriptionConfig)
+		if !ok {
+			continue
+		}
+		want := *cfg
+		want.Name = name
+		if have, ok := known[name]; ok && reflect.DeepEqual(have, want) {
+			continue
+		}
+		tm.logger.Info("reconcile: applying subscription", "name", name)
+		tm.applySubscription(name, *cfg)
+	}
+}
+
 // apply subscription to all targets that reference it or to those that do not reference any subscription
 func (tm *TargetsManager) applySubscription(name string, cfg types.SubscriptionConfig) {
 	tm.logger.Info("applying subscription", "name", name, "cfg", cfg)
@@ -979,7 +1063,7 @@ func (tm *TargetsManager) applySubscription(name string, cfg types.SubscriptionC
 			continue
 		}
 		tm.logger.Info("(re)starting target subscription", "name", name, "target", mt.Name)
-		err := tm.startTargetSubscription(mt, &cfg)
+		err := tm.startTargetSubscription(mt, name, &cfg)
 		tm.mu.RUnlock()
 		if err != nil {
 			tm.logger.Error("failed to start target subscription", "subscription", name, "target", mt.Name, "error", err)
@@ -1108,9 +1192,29 @@ func (tm *TargetsManager) GetIntendedState(name string) string {
 	return ts.IntendedState
 }
 
-func (tm *TargetsManager) startTargetSubscription(mt *ManagedTarget, cfg *types.SubscriptionConfig) error {
+// cloneSubscription returns a copy of cfg, named name, that shares nothing
+// building a subscribe request writes to: that fills in default values, also
+// in the nested stream subscriptions.
+func cloneSubscription(name string, cfg *types.SubscriptionConfig) *types.SubscriptionConfig {
+	c := *cfg
+	c.Name = name
+	c.StreamSubscriptions = slices.Clone(cfg.StreamSubscriptions)
+	for i, sub := range c.StreamSubscriptions {
+		if sub != nil {
+			subCopy := *sub
+			c.StreamSubscriptions[i] = &subCopy
+		}
+	}
+	return &c
+}
+
+// startTargetSubscription starts subscription name on the target. cfg is
+// shared with the store, its readers and the other targets, so it is only
+// read: the target gets its own copy.
+func (tm *TargetsManager) startTargetSubscription(mt *ManagedTarget, name string, cfg *types.SubscriptionConfig) error {
+	cfg = cloneSubscription(name, cfg)
 	var defaultEncoding = "json"
-	defaultEncodingVal, exists, err := tm.store.Config.Get("globalConfig", "defaultEncoding")
+	defaultEncodingVal, exists, err := tm.store.Config.Get(tm.storeCtx(), "globalConfig", "defaultEncoding")
 	if err != nil {
 		tm.logger.Error("failed to get default encoding", "error", err)
 		return err
@@ -1255,7 +1359,7 @@ func (tm *TargetsManager) compareSubscriptions(old, new []string) (added, remove
 	var err error
 	if len(new) == 0 || len(old) == 0 {
 		// get all subscriptions from the store
-		subscriptionsList, err = tm.store.Config.Keys("subscriptions")
+		subscriptionsList, err = tm.store.Config.Keys(tm.storeCtx(), "subscriptions")
 		if err != nil {
 			tm.logger.Error("failed to get subscriptions from store", "error", err)
 			return nil, nil
@@ -1287,55 +1391,6 @@ func (tm *TargetsManager) compareSubscriptions(old, new []string) (added, remove
 		}
 	}
 	return added, removed
-}
-
-func (tm *TargetsManager) compareOutputs(old, new *types.TargetConfig) (added, removed []string) {
-	var outputsList []string
-	if len(new.Outputs) == 0 || len(old.Outputs) == 0 {
-		outputs, err := tm.store.Config.List("outputs")
-		if err != nil {
-			tm.logger.Error("failed to get outputs", "error", err)
-			return nil, nil
-		}
-		outputsList = keys(outputs)
-	}
-
-	oldOuts := append([]string(nil), old.Outputs...)
-	newOuts := append([]string(nil), new.Outputs...)
-	if len(newOuts) == 0 {
-		newOuts = outputsList
-	}
-	if len(oldOuts) == 0 {
-		oldOuts = outputsList
-	}
-
-	oldOutputs := make(map[string]struct{}, len(oldOuts))
-	newOutputs := make(map[string]struct{}, len(newOuts))
-	for _, output := range oldOuts {
-		oldOutputs[output] = struct{}{}
-	}
-	for _, output := range newOuts {
-		newOutputs[output] = struct{}{}
-	}
-	for _, output := range oldOuts {
-		if _, ok := newOutputs[output]; !ok {
-			removed = append(removed, output)
-		}
-	}
-	for _, output := range newOuts {
-		if _, ok := oldOutputs[output]; !ok {
-			added = append(added, output)
-		}
-	}
-	return added, removed
-}
-
-func keys[T any](m map[string]T) []string {
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	return keys
 }
 
 // connSpec is the set of target parameters that affect the connection
@@ -1488,7 +1543,7 @@ func (tm *TargetsManager) publishTargetState(name string, ts *collstore.TargetSt
 	}
 	ts.State = state
 	ts.LastUpdated = time.Now()
-	tm.store.State.Set(collstore.KindTargets, name, ts)
+	tm.store.State.Set(tm.storeCtx(), collstore.KindTargets, name, ts)
 }
 
 // liveTargetState reads name's failed reason, connection state and
@@ -1529,7 +1584,7 @@ func (tm *TargetsManager) getTargetStateStr(name string) string {
 
 // GetTargetState returns the runtime state of a target from the state store.
 func (tm *TargetsManager) GetTargetState(name string) *collstore.TargetState {
-	v, ok, err := tm.store.State.Get(collstore.KindTargets, name)
+	v, ok, err := tm.store.State.Get(tm.storeCtx(), collstore.KindTargets, name)
 	if err != nil || !ok {
 		return nil
 	}
@@ -1543,11 +1598,30 @@ func (tm *TargetsManager) GetTargetState(name string) *collstore.TargetState {
 // ListTargetStates returns all target states from the state store.
 func (tm *TargetsManager) ListTargetStates() []*collstore.TargetState {
 	states := make([]*collstore.TargetState, 0)
-	tm.store.State.List(collstore.KindTargets, func(name string, v any) bool {
+	tm.store.State.List(tm.storeCtx(), collstore.KindTargets, func(name string, v any) bool {
 		if ts, ok := v.(*collstore.TargetState); ok {
 			states = append(states, ts)
 		}
 		return false
 	})
 	return states
+}
+
+// storeCtx is not cancelled with the manager, so that the final states are
+// still recorded during shutdown.
+func (tm *TargetsManager) storeCtx() context.Context {
+	if tm.ctx != nil {
+		return context.WithoutCancel(tm.ctx)
+	}
+	return context.Background()
+}
+
+func watchEventErr(ev *store.Event[any], ok bool) error {
+	if !ok {
+		return store.ErrClosed
+	}
+	if ev != nil && ev.Err != nil {
+		return ev.Err
+	}
+	return store.ErrWatchOverflow
 }

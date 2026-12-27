@@ -9,6 +9,7 @@
 package config
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"maps"
@@ -347,8 +348,8 @@ func (c *Config) GetDiffTargets() (*types.TargetConfig, map[string]*types.Target
 	return refConfig, compareConfigs, nil
 }
 
-func SetTargetConfigDefaults(s store.Store[any], tc *types.TargetConfig) error {
-	gf, found, err := s.Get("global-flags", "global-flags")
+func SetTargetConfigDefaults(ctx context.Context, s store.Store[any], tc *types.TargetConfig) error {
+	gf, found, err := s.Get(ctx, "global-flags", "global-flags")
 	if err != nil {
 		return err
 	}
@@ -362,8 +363,8 @@ func SetTargetConfigDefaults(s store.Store[any], tc *types.TargetConfig) error {
 	return setTargetConfigDefaultsFromGlobalFlags(tc, &gflags, "")
 }
 
-func SetTargetConfigDefaultsExpandEnv(s store.Store[any], tc *types.TargetConfig) error {
-	err := SetTargetConfigDefaults(s, tc)
+func SetTargetConfigDefaultsExpandEnv(ctx context.Context, s store.Store[any], tc *types.TargetConfig) error {
+	err := SetTargetConfigDefaults(ctx, s, tc)
 	if err != nil {
 		return err
 	}

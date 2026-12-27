@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"reflect"
 	"sync"
 	"time"
 
@@ -75,15 +76,18 @@ func (mgr *OutputsManager) Start(cache cache.Cache, wg *sync.WaitGroup) error {
 	// register metrics
 	mgr.registerMetrics()
 	// watch outputs config changes
-	outputCh, outputsCancel, err := mgr.store.Config.Watch("outputs",
-		store.WithInitialReplay[any]())
+	watchCtx, watchCancel := context.WithCancel(mgr.ctx)
+	outputCh, err := mgr.store.Config.Watch(watchCtx, "outputs",
+		store.WithInitialReplay[any](), collstore.WatchBufferOption())
 	if err != nil {
+		watchCancel()
 		return err
 	}
 	// watch processors config changes (update only)
-	procsCh, processorsCancel, err := mgr.store.Config.Watch("processors",
-		store.WithEventTypes[any](store.EventTypeUpdate))
+	procsCh, err := mgr.store.Config.Watch(watchCtx, "processors",
+		store.WithEventTypes[any](store.EventTypeUpdate), collstore.WatchBufferOption())
 	if err != nil {
+		watchCancel()
 		return err
 	}
 
@@ -95,15 +99,29 @@ func (mgr *OutputsManager) Start(cache cache.Cache, wg *sync.WaitGroup) error {
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		defer outputsCancel()
-		defer processorsCancel()
+		defer watchCancel()
 		for {
 			select {
 			case <-mgr.ctx.Done():
 				return
 			case ev, ok := <-outputCh:
-				if !ok {
-					return
+				if !ok || ev.EventType == store.EventTypeError {
+					if watchCtx.Err() != nil {
+						return
+					}
+					mgr.logger.Warn("outputs watch ended, restarting", "error", watchEventErr(ev, ok))
+					var err error
+					// No initial replay: reconcileOutputs reads the store after
+					// the new watch is open, so nothing is missed, and replaying
+					// the snapshot on top would apply every config twice (and
+					// could overflow the new watch while reconcile runs).
+					outputCh, err = mgr.store.Config.Watch(watchCtx, "outputs", collstore.WatchBufferOption())
+					if err != nil {
+						mgr.logger.Error("failed to restart outputs watch", "error", err)
+						return
+					}
+					mgr.reconcileOutputs()
+					continue
 				}
 				mgr.logger.Info("got output event", "event", ev)
 				cfg, ok := ev.Object.(map[string]any)
@@ -120,8 +138,19 @@ func (mgr *OutputsManager) Start(cache cache.Cache, wg *sync.WaitGroup) error {
 					mgr.DeleteOutput(ev.Name)
 				}
 			case ev, ok := <-procsCh:
-				if !ok {
-					return
+				if !ok || ev.EventType == store.EventTypeError {
+					if watchCtx.Err() != nil {
+						return
+					}
+					mgr.logger.Warn("processors watch ended, restarting", "error", watchEventErr(ev, ok))
+					var err error
+					procsCh, err = mgr.store.Config.Watch(watchCtx, "processors", store.WithEventTypes[any](store.EventTypeUpdate), collstore.WatchBufferOption())
+					if err != nil {
+						mgr.logger.Error("failed to restart processors watch", "error", err)
+						return
+					}
+					mgr.reconcileProcessors()
+					continue
 				}
 				mgr.logger.Info("got processor event", "event", ev)
 				cfg, ok := ev.Object.(map[string]any)
@@ -182,6 +211,22 @@ func (mgr *OutputsManager) write(e *pipeline.Msg) {
 	}
 }
 
+// reconcileProcessors re-applies the stored config of every processor in use
+// after the processors watch lost events. Which updates were lost is unknown,
+// so unchanged processors are rebuilt too.
+func (mgr *OutputsManager) reconcileProcessors() {
+	cfgs, err := mgr.store.Config.List(mgr.storeCtx(), "processors")
+	if err != nil {
+		mgr.logger.Error("reconcile: failed to list processors", "error", err)
+		return
+	}
+	for name, obj := range cfgs {
+		if cfg, ok := obj.(map[string]any); ok && mgr.ProcessorInUse(name) {
+			mgr.updateProcessor(name, cfg)
+		}
+	}
+}
+
 func (mgr *OutputsManager) updateProcessor(name string, cfg map[string]any) {
 	mgr.mu.Lock()
 	defer mgr.mu.Unlock()
@@ -227,7 +272,7 @@ func (mgr *OutputsManager) getOutputsForTarget(outputs map[string]struct{}) []*M
 // created, outputs still run and write registered extensions encoded.
 func (mgr *OutputsManager) extensionDecoder() *formatters.ExtensionDecoder {
 	mgr.extDecoderOnce.Do(func() {
-		v, ok, err := mgr.store.Config.Get("global-flags", "global-flags")
+		v, ok, err := mgr.store.Config.Get(mgr.storeCtx(), "global-flags", "global-flags")
 		if err != nil {
 			mgr.logger.Error("failed to get global flags", "error", err)
 			return
@@ -254,6 +299,13 @@ func (mgr *OutputsManager) extensionDecoder() *formatters.ExtensionDecoder {
 }
 
 func (mgr *OutputsManager) createOutput(name string, cfg map[string]any) {
+	mgr.mu.RLock()
+	_, exists := mgr.outputs[name]
+	mgr.mu.RUnlock()
+	if exists {
+		mgr.updateOutput(name, cfg)
+		return
+	}
 	typ, _ := cfg["type"].(string)
 	f := mgr.OutputsFactory[typ]
 	if f == nil {
@@ -271,7 +323,7 @@ func (mgr *OutputsManager) createOutput(name string, cfg map[string]any) {
 		outputs.WithExtensionDecoder(mgr.extensionDecoder()),
 	}
 
-	clustering, ok, err := mgr.store.Config.Get("clustering", "clustering")
+	clustering, ok, err := mgr.store.Config.Get(mgr.storeCtx(), "clustering", "clustering")
 	if err != nil {
 		mgr.logger.Error("failed to get clustering for output", "name", name, "error", err)
 		return
@@ -307,23 +359,108 @@ func (mgr *OutputsManager) updateOutput(name string, cfg map[string]any) {
 	}
 	mgr.mu.Unlock()
 
+	mo.Lock()
+	sameCfg := reflect.DeepEqual(mo.Cfg, cfg)
+	oldType, _ := mo.Cfg["type"].(string)
+	mo.Unlock()
+	if sameCfg {
+		// reconcile reports every configured output; skip the ones that are
+		// already running with this exact config. A rejected update may have
+		// come before it.
+		mgr.setUpdateError(name, "")
+		return
+	}
+	if newType, _ := cfg["type"].(string); newType != oldType {
+		// An implementation cannot take another type's config: replace it.
+		mgr.logger.Info("output type changed, recreating", "name", name, "oldType", oldType, "newType", newType)
+		if err := mgr.StopOutput(name); err != nil {
+			mgr.setOutputState(name, collstore.StateFailed, err.Error())
+			return
+		}
+		mgr.createOutput(name, cfg)
+		return
+	}
+
 	mgr.logger.Info("updating output", "name", name, "cfg", cfg)
 	mo.Lock()
 	defer mo.Unlock()
 	err := mo.Impl.Update(mgr.ctx, cfg)
 	if err != nil {
+		// The output keeps running with its previous config. Report the error
+		// without leaving the running state, which is what gets it data.
 		mgr.logger.Error("failed to update output", "name", name, "error", err)
+		mgr.setUpdateError(name, fmt.Sprintf("update failed, running previous config: %v", err))
 		return
 	}
 	oldProcs := extractProcessors(mo.Cfg)
 	newProcs := extractProcessors(cfg)
 	mgr.logger.Info("tracking output processors in use", "name", name, "oldProcs", oldProcs, "newProcs", newProcs)
+	// Cfg is written under both mo's lock and mgr.mu, so it can be read
+	// under either one: StopOutput reads it holding only
+	// mgr.mu, and must not take mo's lock (this function holds mo then mgr.mu).
 	mgr.mu.Lock()
 	mgr.untrackProcessorsInUse(name, oldProcs)
 	mgr.trackProcessorsInUse(name, newProcs)
-	mgr.mu.Unlock()
-	mgr.logger.Info("updated output", "name", name, "cfg", cfg)
 	mo.Cfg = cfg
+	mgr.mu.Unlock()
+	mgr.setUpdateError(name, "")
+	mgr.logger.Info("updated output", "name", name, "cfg", cfg)
+}
+
+// reconcileOutputs brings the running outputs in line with the store after the
+// watch lost events: it stops outputs that were deleted, drops state left by
+// deleted outputs that never started, and creates or updates the rest.
+func (mgr *OutputsManager) reconcileOutputs() {
+	cfgs, err := mgr.store.Config.List(mgr.storeCtx(), "outputs")
+	if err != nil {
+		mgr.logger.Error("reconcile: failed to list outputs", "error", err)
+		return
+	}
+	mgr.mu.RLock()
+	running := make([]string, 0, len(mgr.outputs))
+	for name := range mgr.outputs {
+		running = append(running, name)
+	}
+	mgr.mu.RUnlock()
+	for _, name := range running {
+		if _, ok := cfgs[name]; ok {
+			continue
+		}
+		mgr.logger.Info("reconcile: stopping output no longer configured", "name", name)
+		if err := mgr.StopOutput(name); err != nil {
+			// Still running: keep it visible rather than deleting its state.
+			mgr.logger.Error("reconcile: failed to stop output", "name", name, "error", err)
+			mgr.setOutputState(name, collstore.StateFailed, err.Error())
+			continue
+		}
+		mgr.store.State.Delete(mgr.storeCtx(), collstore.KindOutputs, name)
+	}
+	// Outputs that failed to start are not in mgr.outputs, so the loop above
+	// cannot see their deletion. Drop any state not backed by config or by a
+	// running output.
+	stateNames, err := mgr.store.State.Keys(mgr.storeCtx(), collstore.KindOutputs)
+	if err != nil {
+		mgr.logger.Error("reconcile: failed to list output states", "error", err)
+	}
+	for _, name := range stateNames {
+		if _, ok := cfgs[name]; ok {
+			continue
+		}
+		mgr.mu.RLock()
+		_, running := mgr.outputs[name]
+		mgr.mu.RUnlock()
+		if !running {
+			mgr.store.State.Delete(mgr.storeCtx(), collstore.KindOutputs, name)
+		}
+	}
+	for name, obj := range cfgs {
+		cfg, ok := obj.(map[string]any)
+		if !ok {
+			mgr.logger.Error("reconcile: invalid output config", "name", name)
+			continue
+		}
+		mgr.createOutput(name, cfg)
+	}
 }
 
 func (mgr *OutputsManager) StopOutput(name string) error {
@@ -346,25 +483,16 @@ func (mgr *OutputsManager) StopOutput(name string) error {
 	return nil
 }
 
+// DeleteOutput stops the output and drops its state. It runs on the event loop once
+// the config is gone from the store. It must not delete the config itself: by
+// now the name may be configured again, and that config would be lost.
 func (mgr *OutputsManager) DeleteOutput(name string) error {
-	mgr.mu.Lock()
-	defer mgr.mu.Unlock()
-	mgr.logger.Info("deleting output", "name", name)
-	if mo, ok := mgr.outputs[name]; ok {
-		mgr.logger.Info("stopping output", "name", name)
-		mgr.setOutputState(name, collstore.StateStopping, "")
-		err := mo.Impl.Close()
-		if err != nil {
-			mgr.logger.Error("failed to close output", "name", name, "error", err)
-			return fmt.Errorf("failed to close output: %w", err)
-		}
-		procs := extractProcessors(mo.Cfg)
-		mgr.untrackProcessorsInUse(name, procs)
-		mgr.setOutputState(name, collstore.StateStopped, "")
-		delete(mgr.outputs, name)
-		mgr.store.Config.Delete("outputs", name)
+	if err := mgr.StopOutput(name); err != nil {
+		// Still running: keep it visible rather than dropping its state.
+		mgr.setOutputState(name, collstore.StateFailed, err.Error())
+		return err
 	}
-	mgr.store.State.Delete(collstore.KindOutputs, name)
+	mgr.store.State.Delete(mgr.storeCtx(), collstore.KindOutputs, name)
 	return nil
 }
 
@@ -503,7 +631,7 @@ func (mgr *OutputsManager) setOutputState(name, state, failedReason string) {
 			LastUpdated:   time.Now(),
 		},
 	}
-	mgr.store.State.Set(collstore.KindOutputs, name, os)
+	mgr.store.State.Set(mgr.storeCtx(), collstore.KindOutputs, name, os)
 }
 
 func (mgr *OutputsManager) getOutputStateStr(name string) string {
@@ -514,9 +642,20 @@ func (mgr *OutputsManager) getOutputStateStr(name string) string {
 	return os.State
 }
 
+// setUpdateError records why the last update of a running output was rejected,
+// or clears it when reason is empty. Other states, such as one left by a
+// failed close, are kept.
+func (mgr *OutputsManager) setUpdateError(name, reason string) {
+	st := mgr.GetOutputState(name)
+	if st == nil || st.State != collstore.StateRunning || st.FailedReason == reason {
+		return
+	}
+	mgr.setOutputState(name, collstore.StateRunning, reason)
+}
+
 // GetOutputState returns the runtime state of an output from the state store.
 func (mgr *OutputsManager) GetOutputState(name string) *collstore.OutputState {
-	v, ok, err := mgr.store.State.Get(collstore.KindOutputs, name)
+	v, ok, err := mgr.store.State.Get(mgr.storeCtx(), collstore.KindOutputs, name)
 	if err != nil || !ok {
 		return nil
 	}
@@ -530,11 +669,30 @@ func (mgr *OutputsManager) GetOutputState(name string) *collstore.OutputState {
 // ListOutputStates returns all output states from the state store.
 func (mgr *OutputsManager) ListOutputStates() []*collstore.OutputState {
 	states := make([]*collstore.OutputState, 0)
-	mgr.store.State.List(collstore.KindOutputs, func(name string, v any) bool {
+	mgr.store.State.List(mgr.storeCtx(), collstore.KindOutputs, func(name string, v any) bool {
 		if os, ok := v.(*collstore.OutputState); ok {
 			states = append(states, os)
 		}
 		return false
 	})
 	return states
+}
+
+// storeCtx is not cancelled with the manager, so that the final states are
+// still recorded during shutdown.
+func (mgr *OutputsManager) storeCtx() context.Context {
+	if mgr.ctx != nil {
+		return context.WithoutCancel(mgr.ctx)
+	}
+	return context.Background()
+}
+
+func watchEventErr(ev *store.Event[any], ok bool) error {
+	if !ok {
+		return store.ErrClosed
+	}
+	if ev != nil && ev.Err != nil {
+		return ev.Err
+	}
+	return store.ErrWatchOverflow
 }

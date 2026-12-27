@@ -160,7 +160,7 @@ func (c *Collector) Stop() {
 }
 
 func (c *Collector) getLocker() error {
-	clusteringMap, ok, err := c.store.Config.Get("clustering", "clustering")
+	clusteringMap, ok, err := c.store.Config.Get(c.ctx, "clustering", "clustering")
 	if err != nil {
 		return err
 	}
@@ -238,7 +238,7 @@ func (c *Collector) InitCollectorFlags(cmd *cobra.Command) {
 }
 
 func (c *Collector) initCache() error {
-	cfg, ok, err := c.store.Config.Get("gnmi-server", "gnmi-server")
+	cfg, ok, err := c.store.Config.Get(c.ctx, "gnmi-server", "gnmi-server")
 	if err != nil {
 		return err
 	}

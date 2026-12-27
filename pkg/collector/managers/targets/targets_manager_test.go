@@ -27,48 +27,13 @@ func newTargetsTestManager(t *testing.T) *TargetsManager {
 	return tm
 }
 
-func TestCompareOutputs_doesNotMutateConfig(t *testing.T) {
-	cfgStore := gomap.NewMemStore[any](store.StoreOptions[any]{})
-	defer cfgStore.Close()
-	st := collstore.NewStore(cfgStore)
-
-	if _, err := cfgStore.Set("outputs", "prom", map[string]any{"type": "prometheus"}); err != nil {
-		t.Fatalf("seed prom output: %v", err)
-	}
-	if _, err := cfgStore.Set("outputs", "kafka", map[string]any{"type": "kafka"}); err != nil {
-		t.Fatalf("seed kafka output: %v", err)
-	}
-
-	tm := &TargetsManager{
-		store:  st,
-		logger: slog.Default(),
-	}
-
-	old := &types.TargetConfig{Name: "t1"}
-	newCfg := &types.TargetConfig{Name: "t1", Outputs: []string{"prom"}}
-
-	added, removed := tm.compareOutputs(old, newCfg)
-	if len(old.Outputs) != 0 {
-		t.Fatalf("compareOutputs mutated old.Outputs: %#v", old.Outputs)
-	}
-	if len(newCfg.Outputs) != 1 || newCfg.Outputs[0] != "prom" {
-		t.Fatalf("compareOutputs mutated new.Outputs: %#v", newCfg.Outputs)
-	}
-	if len(added) != 0 {
-		t.Fatalf("added = %#v, want none", added)
-	}
-	if len(removed) != 1 || removed[0] != "kafka" {
-		t.Fatalf("removed = %#v, want [kafka]", removed)
-	}
-}
-
 func TestCompareSubscriptions_emptyMeansAll(t *testing.T) {
 	cfgStore := gomap.NewMemStore[any](store.StoreOptions[any]{})
 	defer cfgStore.Close()
 	st := collstore.NewStore(cfgStore)
 
 	for _, name := range []string{"sub-a", "sub-b"} {
-		if _, err := cfgStore.Set("subscriptions", name, &types.SubscriptionConfig{Name: name}); err != nil {
+		if _, err := cfgStore.Set(context.Background(), "subscriptions", name, &types.SubscriptionConfig{Name: name}); err != nil {
 			t.Fatalf("seed %s: %v", name, err)
 		}
 	}
@@ -246,13 +211,6 @@ func TestManagedTarget_lastError(t *testing.T) {
 	mt.clearLastError()
 	if got := mt.getLastError(); got != "" {
 		t.Fatalf("getLastError after clear = %q", got)
-	}
-}
-
-func TestKeys_helper(t *testing.T) {
-	got := keys(map[string]int{"b": 1, "a": 2})
-	if len(got) != 2 {
-		t.Fatalf("keys len = %d", len(got))
 	}
 }
 

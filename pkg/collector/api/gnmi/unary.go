@@ -50,7 +50,7 @@ func (s *Server) selectTargets(ctx context.Context, tn string) (map[string]*targ
 	if tn == "" || tn == "*" {
 		// all configured targets: managed ones are used as is,
 		// the rest are dialed on demand.
-		cfgs, err := s.store.Config.List("targets")
+		cfgs, err := s.store.Config.List(ctx, "targets")
 		if err != nil {
 			cleanup()
 			return nil, func() {}, err
@@ -89,7 +89,7 @@ func (s *Server) selectTargets(ctx context.Context, tn string) (map[string]*targ
 		}
 		// not managed by this instance (or not connected):
 		// look it up in the configuration and dial on demand.
-		cfgs, err := s.store.Config.List("targets")
+		cfgs, err := s.store.Config.List(ctx, "targets")
 		if err != nil {
 			cleanup()
 			return nil, func() {}, err
@@ -142,7 +142,7 @@ func (s *Server) handleInternalGet(ctx context.Context, req *gnmi.GetRequest) (*
 			return nil, ctx.Err()
 		default:
 			elems := path.PathElems(req.GetPrefix(), p)
-			ns, err := s.handleInternalGetPath(elems, req.GetEncoding())
+			ns, err := s.handleInternalGetPath(ctx, elems, req.GetEncoding())
 			if err != nil {
 				return nil, err
 			}
@@ -152,12 +152,12 @@ func (s *Server) handleInternalGet(ctx context.Context, req *gnmi.GetRequest) (*
 	return &gnmi.GetResponse{Notification: notifications}, nil
 }
 
-func (s *Server) handleInternalGetPath(elems []*gnmi.PathElem, enc gnmi.Encoding) ([]*gnmi.Notification, error) {
+func (s *Server) handleInternalGetPath(ctx context.Context, elems []*gnmi.PathElem, enc gnmi.Encoding) ([]*gnmi.Notification, error) {
 	notifications := make([]*gnmi.Notification, 0, len(elems))
 	for _, e := range elems {
 		switch e.Name {
 		case "targets":
-			tcs, err := s.listTargetConfigs()
+			tcs, err := s.listTargetConfigs(ctx)
 			if err != nil {
 				return nil, status.Errorf(codes.Internal, "%v", err)
 			}
@@ -173,7 +173,7 @@ func (s *Server) handleInternalGetPath(elems []*gnmi.PathElem, enc gnmi.Encoding
 				notifications = append(notifications, n)
 			}
 		case "subscriptions":
-			subs, err := s.listSubscriptionConfigs()
+			subs, err := s.listSubscriptionConfigs(ctx)
 			if err != nil {
 				return nil, status.Errorf(codes.Internal, "%v", err)
 			}
@@ -195,8 +195,8 @@ func (s *Server) handleInternalGetPath(elems []*gnmi.PathElem, enc gnmi.Encoding
 	return notifications, nil
 }
 
-func (s *Server) listTargetConfigs() ([]*types.TargetConfig, error) {
-	vs, err := s.store.Config.List("targets")
+func (s *Server) listTargetConfigs(ctx context.Context) ([]*types.TargetConfig, error) {
+	vs, err := s.store.Config.List(ctx, "targets")
 	if err != nil {
 		return nil, err
 	}
@@ -222,8 +222,8 @@ func (s *Server) listTargetConfigs() ([]*types.TargetConfig, error) {
 	return tcs, nil
 }
 
-func (s *Server) listSubscriptionConfigs() ([]*types.SubscriptionConfig, error) {
-	vs, err := s.store.Config.List("subscriptions")
+func (s *Server) listSubscriptionConfigs(ctx context.Context) ([]*types.SubscriptionConfig, error) {
+	vs, err := s.store.Config.List(ctx, "subscriptions")
 	if err != nil {
 		return nil, err
 	}

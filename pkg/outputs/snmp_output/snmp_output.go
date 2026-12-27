@@ -106,7 +106,7 @@ type trap struct {
 }
 
 func (s *snmpOutput) buildEventProcessors(logger *slog.Logger, eventProcessors []string) ([]formatters.EventProcessor, error) {
-	tcs, ps, acts, err := gutils.GetConfigMaps(s.store)
+	tcs, ps, acts, err := gutils.GetConfigMaps(context.Background(), s.store)
 	if err != nil {
 		return nil, err
 	}

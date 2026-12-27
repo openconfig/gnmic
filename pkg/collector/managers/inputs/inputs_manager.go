@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"reflect"
 	"sync"
 	"time"
 
@@ -48,30 +49,46 @@ func NewInputsManager(ctx context.Context, store *collstore.Store, pipeline chan
 func (mgr *InputsManager) Start(wg *sync.WaitGroup) error {
 	mgr.logger = logging.NewLogger(mgr.store.Config, "component", "inputs-manager")
 	mgr.logger.Info("starting inputs manager")
-	inputsCh, inputsCancel, err := mgr.store.Config.Watch("inputs",
-		store.WithInitialReplay[any]())
+	watchCtx, watchCancel := context.WithCancel(mgr.ctx)
+	inputsCh, err := mgr.store.Config.Watch(watchCtx, "inputs",
+		store.WithInitialReplay[any](), collstore.WatchBufferOption())
 	if err != nil {
+		watchCancel()
 		return err
 	}
 
 	// watch processors config changes (update only)
-	procsCh, processorsCancel, err := mgr.store.Config.Watch("processors",
-		store.WithEventTypes[any](store.EventTypeUpdate))
+	procsCh, err := mgr.store.Config.Watch(watchCtx, "processors",
+		store.WithEventTypes[any](store.EventTypeUpdate), collstore.WatchBufferOption())
 	if err != nil {
+		watchCancel()
 		return err
 	}
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		defer inputsCancel()
-		defer processorsCancel()
+		defer watchCancel()
 		for {
 			select {
 			case <-mgr.ctx.Done():
 				return
 			case ev, ok := <-inputsCh:
-				if !ok {
-					return
+				if !ok || ev.EventType == store.EventTypeError {
+					if watchCtx.Err() != nil {
+						return
+					}
+					mgr.logger.Warn("inputs watch ended, restarting", "error", watchEventErr(ev, ok))
+					var err error
+					// No initial replay: reconcileInputs reads the store after
+					// the new watch is open, so nothing is missed, and replaying
+					// the snapshot on top would apply every config twice.
+					inputsCh, err = mgr.store.Config.Watch(watchCtx, "inputs", collstore.WatchBufferOption())
+					if err != nil {
+						mgr.logger.Error("failed to restart inputs watch", "error", err)
+						return
+					}
+					mgr.reconcileInputs()
+					continue
 				}
 				mgr.logger.Info("got input event", "event", ev)
 				cfg, ok := ev.Object.(map[string]any)
@@ -89,8 +106,19 @@ func (mgr *InputsManager) Start(wg *sync.WaitGroup) error {
 					mgr.DeleteInput(ev.Name)
 				}
 			case ev, ok := <-procsCh:
-				if !ok {
-					return
+				if !ok || ev.EventType == store.EventTypeError {
+					if watchCtx.Err() != nil {
+						return
+					}
+					mgr.logger.Warn("processors watch ended, restarting", "error", watchEventErr(ev, ok))
+					var err error
+					procsCh, err = mgr.store.Config.Watch(watchCtx, "processors", store.WithEventTypes[any](store.EventTypeUpdate), collstore.WatchBufferOption())
+					if err != nil {
+						mgr.logger.Error("failed to restart processors watch", "error", err)
+						return
+					}
+					mgr.reconcileProcessors()
+					continue
 				}
 				cfg, ok := ev.Object.(map[string]any)
 				if !ok {
@@ -120,6 +148,13 @@ func (mgr *InputsManager) Stop() {
 }
 
 func (mgr *InputsManager) createInput(name string, cfg map[string]any) {
+	mgr.mu.RLock()
+	_, exists := mgr.inputs[name]
+	mgr.mu.RUnlock()
+	if exists {
+		mgr.updateInput(name, cfg)
+		return
+	}
 	typ, _ := cfg["type"].(string)
 	f := mgr.inputFactories[typ]
 	if f == nil {
@@ -154,44 +189,141 @@ func (mgr *InputsManager) updateInput(name string, cfg map[string]any) {
 	}
 	mgr.mu.Unlock()
 
+	mi.Lock()
+	sameCfg := reflect.DeepEqual(mi.Cfg, cfg)
+	oldType, _ := mi.Cfg["type"].(string)
+	mi.Unlock()
+	if sameCfg {
+		// reconcile reports every configured input; skip the ones that are
+		// already running with this exact config. A rejected update may have
+		// come before it.
+		mgr.setUpdateError(name, "")
+		return
+	}
+	if newType, _ := cfg["type"].(string); newType != oldType {
+		// An implementation cannot take another type's config: replace it.
+		mgr.logger.Info("input type changed, recreating", "name", name, "oldType", oldType, "newType", newType)
+		if err := mgr.stopInput(name); err != nil {
+			mgr.setInputState(name, collstore.StateFailed, err.Error())
+			return
+		}
+		mgr.createInput(name, cfg)
+		return
+	}
+
 	mgr.logger.Info("updating input", "name", name, "cfg", cfg)
 	mi.Lock()
 	defer mi.Unlock()
 	err := mi.Impl.Update(cfg)
 	if err != nil {
+		// The input keeps running with its previous config. Report the error
+		// without leaving the running state.
 		mgr.logger.Error("failed to update input", "name", name, "error", err)
+		mgr.setUpdateError(name, fmt.Sprintf("update failed, running previous config: %v", err))
 		return
 	}
 	oldProcs := extractProcessors(mi.Cfg)
 	newProcs := extractProcessors(cfg)
 	mgr.logger.Info("tracking input processors in use", "name", name, "oldProcs", oldProcs, "newProcs", newProcs)
+	// Cfg is written under both mi's lock and mgr.mu, so it can be read
+	// under either one: stopInput reads it holding only
+	// mgr.mu, and must not take mi's lock (this function holds mi then mgr.mu).
 	mgr.mu.Lock()
 	mgr.untrackProcessorsInUse(name, oldProcs)
 	mgr.trackProcessorsInUse(name, newProcs)
-	mgr.mu.Unlock()
-	mgr.logger.Info("updated input", "name", name, "cfg", cfg)
 	mi.Cfg = cfg
+	mgr.mu.Unlock()
+	mgr.setUpdateError(name, "")
+	mgr.logger.Info("updated input", "name", name, "cfg", cfg)
 }
 
-func (mgr *InputsManager) DeleteInput(name string) error {
+// reconcileInputs brings the running inputs in line with the store after the
+// watch lost events: it stops inputs that were deleted, drops state left by
+// deleted inputs that never started, and creates or updates the rest.
+func (mgr *InputsManager) reconcileInputs() {
+	cfgs, err := mgr.store.Config.List(mgr.storeCtx(), "inputs")
+	if err != nil {
+		mgr.logger.Error("reconcile: failed to list inputs", "error", err)
+		return
+	}
+	mgr.mu.RLock()
+	running := make([]string, 0, len(mgr.inputs))
+	for name := range mgr.inputs {
+		running = append(running, name)
+	}
+	mgr.mu.RUnlock()
+	for _, name := range running {
+		if _, ok := cfgs[name]; ok {
+			continue
+		}
+		mgr.logger.Info("reconcile: stopping input no longer configured", "name", name)
+		if err := mgr.stopInput(name); err != nil {
+			// Still running: keep it visible rather than deleting its state.
+			mgr.logger.Error("reconcile: failed to stop input", "name", name, "error", err)
+			mgr.setInputState(name, collstore.StateFailed, err.Error())
+			continue
+		}
+		mgr.store.State.Delete(mgr.storeCtx(), collstore.KindInputs, name)
+	}
+	// Inputs that failed to start are not in mgr.inputs, so the loop above
+	// cannot see their deletion. Drop any state not backed by config or by a
+	// running input.
+	stateNames, err := mgr.store.State.Keys(mgr.storeCtx(), collstore.KindInputs)
+	if err != nil {
+		mgr.logger.Error("reconcile: failed to list input states", "error", err)
+	}
+	for _, name := range stateNames {
+		if _, ok := cfgs[name]; ok {
+			continue
+		}
+		mgr.mu.RLock()
+		_, running := mgr.inputs[name]
+		mgr.mu.RUnlock()
+		if !running {
+			mgr.store.State.Delete(mgr.storeCtx(), collstore.KindInputs, name)
+		}
+	}
+	for name, obj := range cfgs {
+		cfg, ok := obj.(map[string]any)
+		if !ok {
+			mgr.logger.Error("reconcile: invalid input config", "name", name)
+			continue
+		}
+		mgr.createInput(name, cfg)
+	}
+}
+
+func (mgr *InputsManager) stopInput(name string) error {
 	mgr.mu.Lock()
 	defer mgr.mu.Unlock()
-	mgr.logger.Info("finding input", "name", name)
-	if mi, ok := mgr.inputs[name]; ok {
-		mgr.logger.Info("stopping input", "name", name)
-		mgr.setInputState(name, collstore.StateStopping, "")
-		err := mi.Impl.Close()
-		if err != nil {
-			mgr.logger.Error("failed to close input", "name", name, "error", err)
-			return fmt.Errorf("failed to close input: %w", err)
-		}
-		procs := extractProcessors(mi.Cfg)
-		mgr.untrackProcessorsInUse(name, procs)
-		mgr.setInputState(name, collstore.StateStopped, "")
-		delete(mgr.inputs, name)
-		mgr.store.Config.Delete("inputs", name)
+	mi, ok := mgr.inputs[name]
+	if !ok {
+		return nil
 	}
-	mgr.store.State.Delete(collstore.KindInputs, name)
+	mgr.logger.Info("stopping input", "name", name)
+	mgr.setInputState(name, collstore.StateStopping, "")
+	err := mi.Impl.Close()
+	if err != nil {
+		mgr.logger.Error("failed to close input", "name", name, "error", err)
+		return fmt.Errorf("failed to close input: %w", err)
+	}
+	procs := extractProcessors(mi.Cfg)
+	mgr.untrackProcessorsInUse(name, procs)
+	mgr.setInputState(name, collstore.StateStopped, "")
+	delete(mgr.inputs, name)
+	return nil
+}
+
+// DeleteInput stops the input and drops its state. It runs on the event loop once
+// the config is gone from the store. It must not delete the config itself: by
+// now the name may be configured again, and that config would be lost.
+func (mgr *InputsManager) DeleteInput(name string) error {
+	if err := mgr.stopInput(name); err != nil {
+		// Still running: keep it visible rather than dropping its state.
+		mgr.setInputState(name, collstore.StateFailed, err.Error())
+		return err
+	}
+	mgr.store.State.Delete(mgr.storeCtx(), collstore.KindInputs, name)
 	return nil
 }
 
@@ -246,6 +378,22 @@ func (mgr *InputsManager) ProcessorInUse(name string) bool {
 	return len(users) > 0
 }
 
+// reconcileProcessors re-applies the stored config of every processor in use
+// after the processors watch lost events. Which updates were lost is unknown,
+// so unchanged processors are rebuilt too.
+func (mgr *InputsManager) reconcileProcessors() {
+	cfgs, err := mgr.store.Config.List(mgr.storeCtx(), "processors")
+	if err != nil {
+		mgr.logger.Error("reconcile: failed to list processors", "error", err)
+		return
+	}
+	for name, obj := range cfgs {
+		if cfg, ok := obj.(map[string]any); ok && mgr.ProcessorInUse(name) {
+			mgr.updateProcessor(name, cfg)
+		}
+	}
+}
+
 func (mgr *InputsManager) updateProcessor(name string, cfg map[string]any) {
 	mgr.mu.Lock()
 	defer mgr.mu.Unlock()
@@ -275,12 +423,23 @@ func (mgr *InputsManager) setInputState(name, state, failedReason string) {
 			LastUpdated:   time.Now(),
 		},
 	}
-	mgr.store.State.Set(collstore.KindInputs, name, is)
+	mgr.store.State.Set(mgr.storeCtx(), collstore.KindInputs, name, is)
+}
+
+// setUpdateError records why the last update of a running input was rejected,
+// or clears it when reason is empty. Other states, such as one left by a
+// failed close, are kept.
+func (mgr *InputsManager) setUpdateError(name, reason string) {
+	st := mgr.GetInputState(name)
+	if st == nil || st.State != collstore.StateRunning || st.FailedReason == reason {
+		return
+	}
+	mgr.setInputState(name, collstore.StateRunning, reason)
 }
 
 // GetInputState returns the runtime state of an input from the state store.
 func (mgr *InputsManager) GetInputState(name string) *collstore.InputState {
-	v, ok, err := mgr.store.State.Get(collstore.KindInputs, name)
+	v, ok, err := mgr.store.State.Get(mgr.storeCtx(), collstore.KindInputs, name)
 	if err != nil || !ok {
 		return nil
 	}
@@ -294,11 +453,30 @@ func (mgr *InputsManager) GetInputState(name string) *collstore.InputState {
 // ListInputStates returns all input states from the state store.
 func (mgr *InputsManager) ListInputStates() []*collstore.InputState {
 	states := make([]*collstore.InputState, 0)
-	mgr.store.State.List(collstore.KindInputs, func(name string, v any) bool {
+	mgr.store.State.List(mgr.storeCtx(), collstore.KindInputs, func(name string, v any) bool {
 		if is, ok := v.(*collstore.InputState); ok {
 			states = append(states, is)
 		}
 		return false
 	})
 	return states
+}
+
+// storeCtx is not cancelled with the manager, so that the final states are
+// still recorded during shutdown.
+func (mgr *InputsManager) storeCtx() context.Context {
+	if mgr.ctx != nil {
+		return context.WithoutCancel(mgr.ctx)
+	}
+	return context.Background()
+}
+
+func watchEventErr(ev *store.Event[any], ok bool) error {
+	if !ok {
+		return store.ErrClosed
+	}
+	if ev != nil && ev.Err != nil {
+		return ev.Err
+	}
+	return store.ErrWatchOverflow
 }

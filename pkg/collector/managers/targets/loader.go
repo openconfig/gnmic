@@ -54,7 +54,7 @@ func (tm *TargetsManager) applyLoaderOp(op *loaders.TargetOperation) {
 		if _, ok := op.Add[del]; ok {
 			continue
 		}
-		_, _, err := tm.store.Config.Delete("targets", del)
+		_, _, err := tm.store.Config.Delete(tm.storeCtx(), "targets", del)
 		if err != nil {
 			tm.logger.Error("failed to delete target from loader", "error", err, "target", del)
 		}
@@ -62,7 +62,7 @@ func (tm *TargetsManager) applyLoaderOp(op *loaders.TargetOperation) {
 	for _, add := range op.Add {
 		// The loader keeps add as its last-seen config. Store a copy so an API
 		// change to the stored target does not alter what the loader diffs.
-		_, err := tm.store.Config.Set("targets", add.Name, add.DeepCopy())
+		_, err := tm.store.Config.Set(tm.storeCtx(), "targets", add.Name, add.DeepCopy())
 		if err != nil {
 			tm.logger.Error("failed to add target from loader", "error", err, "target", add.Name)
 		}

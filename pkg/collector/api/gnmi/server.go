@@ -163,7 +163,7 @@ func (s *Server) Stop() {
 }
 
 func (s *Server) getConfig() (*config.GNMIServer, error) {
-	v, ok, err := s.store.Config.Get("gnmi-server", "gnmi-server")
+	v, ok, err := s.store.Config.Get(s.ctx, "gnmi-server", "gnmi-server")
 	if err != nil {
 		return nil, err
 	}
@@ -183,7 +183,7 @@ func (s *Server) getConfig() (*config.GNMIServer, error) {
 }
 
 func (s *Server) getClusteringConfig() *config.Clustering {
-	v, ok, err := s.store.Config.Get("clustering", "clustering")
+	v, ok, err := s.store.Config.Get(s.ctx, "clustering", "clustering")
 	if err != nil || !ok || v == nil {
 		return nil
 	}
@@ -195,7 +195,7 @@ func (s *Server) getClusteringConfig() *config.Clustering {
 }
 
 func (s *Server) instanceName() string {
-	v, ok, err := s.store.Config.Get("global-flags", "global-flags")
+	v, ok, err := s.store.Config.Get(s.ctx, "global-flags", "global-flags")
 	if err != nil || !ok || v == nil {
 		return ""
 	}

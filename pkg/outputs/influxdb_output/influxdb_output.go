@@ -159,7 +159,7 @@ func (k *influxDBOutput) String() string {
 }
 
 func (i *influxDBOutput) buildEventProcessors(logger *slog.Logger, eventProcessors []string) ([]formatters.EventProcessor, error) {
-	tcs, ps, acts, err := gutils.GetConfigMaps(i.store)
+	tcs, ps, acts, err := gutils.GetConfigMaps(context.Background(), i.store)
 	if err != nil {
 		return nil, err
 	}

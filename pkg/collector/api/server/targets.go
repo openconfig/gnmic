@@ -19,7 +19,7 @@ func (s *Server) handleConfigTargetsGet(w http.ResponseWriter, r *http.Request) 
 	vars := mux.Vars(r)
 	id := vars["id"]
 	if id == "" {
-		targets, err := s.store.Config.List("targets")
+		targets, err := s.store.Config.List(r.Context(), "targets")
 		if err != nil {
 			w.WriteHeader(http.StatusInternalServerError)
 			json.NewEncoder(w).Encode(APIErrors{Errors: []string{err.Error()}})
@@ -45,7 +45,7 @@ func (s *Server) handleConfigTargetsGet(w http.ResponseWriter, r *http.Request) 
 		}
 		return
 	}
-	tc, ok, err := s.store.Config.Get("targets", id)
+	tc, ok, err := s.store.Config.Get(r.Context(), "targets", id)
 	if err != nil {
 		w.WriteHeader(http.StatusInternalServerError)
 		json.NewEncoder(w).Encode(APIErrors{Errors: []string{err.Error()}})
@@ -132,7 +132,7 @@ func (s *Server) handleConfigTargetsPost(w http.ResponseWriter, r *http.Request)
 	defer s.applyLock.RUnlock()
 	// validate subscriptions
 	for _, sub := range tc.Subscriptions {
-		_, ok, err := s.store.Config.Get("subscriptions", sub)
+		_, ok, err := s.store.Config.Get(r.Context(), "subscriptions", sub)
 		if err != nil {
 			w.WriteHeader(http.StatusInternalServerError)
 			json.NewEncoder(w).Encode(APIErrors{Errors: []string{err.Error()}})
@@ -146,7 +146,7 @@ func (s *Server) handleConfigTargetsPost(w http.ResponseWriter, r *http.Request)
 	}
 	// validate outputs
 	for _, out := range tc.Outputs {
-		_, ok, err := s.store.Config.Get("outputs", out)
+		_, ok, err := s.store.Config.Get(r.Context(), "outputs", out)
 		if err != nil {
 			w.WriteHeader(http.StatusInternalServerError)
 			json.NewEncoder(w).Encode(APIErrors{Errors: []string{err.Error()}})
@@ -159,7 +159,7 @@ func (s *Server) handleConfigTargetsPost(w http.ResponseWriter, r *http.Request)
 		}
 	}
 
-	_, err = s.store.Config.Set("targets", tc.Name, tc)
+	_, err = s.store.Config.Set(r.Context(), "targets", tc.Name, tc)
 	if err != nil {
 		w.WriteHeader(http.StatusInternalServerError)
 		json.NewEncoder(w).Encode(APIErrors{Errors: []string{err.Error()}})
@@ -204,7 +204,7 @@ func (s *Server) handleConfigTargetsSubscriptionsPatch(w http.ResponseWriter, r 
 	defer s.applyLock.RUnlock()
 	// ensure subscriptions exist
 	for _, sub := range subs {
-		_, ok, err := s.store.Config.Get("subscriptions", sub)
+		_, ok, err := s.store.Config.Get(r.Context(), "subscriptions", sub)
 		if err != nil {
 			w.WriteHeader(http.StatusInternalServerError)
 			json.NewEncoder(w).Encode(APIErrors{Errors: []string{err.Error()}})
@@ -216,14 +216,18 @@ func (s *Server) handleConfigTargetsSubscriptionsPatch(w http.ResponseWriter, r 
 			return
 		}
 	}
-	_, err = s.store.Config.SetFn("targets", id,
+	_, err = s.store.Config.SetFn(r.Context(), "targets", id,
 		func(v any) (any, error) {
 			tc, ok := v.(*types.TargetConfig)
 			if !ok {
 				return nil, fmt.Errorf("malformed target config")
 			}
-			tc.Subscriptions = subs
-			return tc, nil
+			// v is the stored value, shared with readers and watchers:
+			// edit a copy. Mutating v in place would also make the store
+			// see no change and publish no event.
+			cp := *tc
+			cp.Subscriptions = subs
+			return &cp, nil
 		})
 	if err != nil {
 		if errors.Is(err, store.ErrKeyNotFound) {
@@ -272,7 +276,7 @@ func (s *Server) handleConfigTargetsOutputsPatch(w http.ResponseWriter, r *http.
 	defer s.applyLock.RUnlock()
 	// ensure outputs exist
 	for _, out := range outs {
-		_, ok, err := s.store.Config.Get("outputs", out)
+		_, ok, err := s.store.Config.Get(r.Context(), "outputs", out)
 		if err != nil {
 			w.WriteHeader(http.StatusInternalServerError)
 			json.NewEncoder(w).Encode(APIErrors{Errors: []string{err.Error()}})
@@ -284,14 +288,18 @@ func (s *Server) handleConfigTargetsOutputsPatch(w http.ResponseWriter, r *http.
 			return
 		}
 	}
-	_, err = s.store.Config.SetFn("targets", id,
+	_, err = s.store.Config.SetFn(r.Context(), "targets", id,
 		func(v any) (any, error) {
 			tc, ok := v.(*types.TargetConfig)
 			if !ok {
 				return nil, fmt.Errorf("malformed target config")
 			}
-			tc.Outputs = outs
-			return tc, nil
+			// v is the stored value, shared with readers and watchers:
+			// edit a copy. Mutating v in place would also make the store
+			// see no change and publish no event.
+			cp := *tc
+			cp.Outputs = outs
+			return &cp, nil
 		})
 	if err != nil {
 		if errors.Is(err, store.ErrKeyNotFound) {
@@ -311,7 +319,7 @@ func (s *Server) handleConfigTargetsDelete(w http.ResponseWriter, r *http.Reques
 	id := vars["id"]
 	s.applyLock.RLock()
 	defer s.applyLock.RUnlock()
-	_, _, err := s.store.Config.Delete("targets", id)
+	_, _, err := s.store.Config.Delete(r.Context(), "targets", id)
 	if err != nil {
 		w.WriteHeader(http.StatusInternalServerError)
 		json.NewEncoder(w).Encode(APIErrors{Errors: []string{err.Error()}})

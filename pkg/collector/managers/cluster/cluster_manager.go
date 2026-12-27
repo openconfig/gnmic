@@ -78,7 +78,7 @@ func (c *ClusterManager) Start(ctx context.Context, locker lockers.Locker, wg *s
 	c.cfn = cfn
 	c.wg = wg
 	//get clustring config from store
-	clusteringConfig, ok, err := c.store.Config.Get("clustering", "clustering")
+	clusteringConfig, ok, err := c.store.Config.Get(ctx, "clustering", "clustering")
 	if err != nil {
 		return err
 	}
@@ -100,7 +100,7 @@ func (c *ClusterManager) Start(ctx context.Context, locker lockers.Locker, wg *s
 		return fmt.Errorf("failed to create cluster API client: %w", err)
 	}
 
-	apiConfig, ok, err := c.store.Config.Get("api-server", "api-server")
+	apiConfig, ok, err := c.store.Config.Get(ctx, "api-server", "api-server")
 	if err != nil {
 		return err
 	}
@@ -289,11 +289,16 @@ func (c *ClusterManager) runLeader(ctx context.Context) error {
 	defer cancelMembers()
 
 	// watch targets
-	targetsCh, cancelTargets, err := c.store.Config.Watch("targets") // no initial replay
+	targetsCh, err := c.store.Config.Watch(ctx, "targets", collstore.WatchBufferOption()) // no initial replay
 	if err != nil {
 		return fmt.Errorf("failed to watch targets: %w", err)
 	}
-	defer cancelTargets()
+
+	// Names of the configured targets, to find the deletes a watch lost.
+	known, err := c.targetNames(ctx)
+	if err != nil {
+		return fmt.Errorf("failed to list targets: %w", err)
+	}
 
 	// ticker for periodic reconciliation of target assignments
 	targetsWatchTicker := time.NewTicker(c.clusteringConfig.TargetsWatchTimer)
@@ -327,13 +332,43 @@ func (c *ClusterManager) runLeader(ctx context.Context) error {
 			c.members = members
 			c.mm.Unlock()
 		case targets, ok := <-targetsCh:
-			if !ok {
-				c.logger.Warn("targets watcher closed")
-				return nil
+			if !ok || targets.EventType == store.EventTypeError {
+				if ctx.Err() != nil {
+					return nil
+				}
+				c.logger.Warn("targets watch ended, restarting", "error", watchEventErr(targets, ok))
+				var err error
+				targetsCh, err = c.store.Config.Watch(ctx, "targets", collstore.WatchBufferOption())
+				if err != nil {
+					return fmt.Errorf("failed to restart targets watch: %w", err)
+				}
+				// Events were lost with the old watch. Assigning targets does
+				// not remove deleted ones from the other members, so find
+				// those first.
+				current, err := c.targetNames(ctx)
+				if err != nil {
+					return fmt.Errorf("failed to list targets: %w", err)
+				}
+				for name := range known {
+					if _, ok := current[name]; ok {
+						continue
+					}
+					if err := c.handleTargetDelete(ctx, name); err != nil {
+						c.logger.Error("failed to handle target delete", "target", name, "error", err)
+					}
+				}
+				known = current
+				if members := c.snapshotMembers(); len(members) > 0 {
+					if err := c.reconcileAssignments(ctx, members); err != nil {
+						c.logger.Error("reconcile assignments failed", "error", err)
+					}
+				}
+				continue
 			}
 			c.logger.Info("targets update", "targets", targets)
 			switch targets.EventType {
 			case store.EventTypeCreate:
+				known[targets.Name] = struct{}{}
 				err := c.handleTargetCreate(ctx, targets.Name)
 				if err != nil {
 					c.logger.Error("failed to handle target create", "target", targets.Name, "error", err)
@@ -341,6 +376,7 @@ func (c *ClusterManager) runLeader(ctx context.Context) error {
 			// case store.EventTypeUpdate:
 			// 	c.handleTarget(ctx, targets.Name)
 			case store.EventTypeDelete:
+				delete(known, targets.Name)
 				err := c.handleTargetDelete(ctx, targets.Name)
 				if err != nil {
 					c.logger.Error("failed to handle target delete", "target", targets.Name, "error", err)
@@ -373,6 +409,18 @@ func (c *ClusterManager) IsLeader(ctx context.Context) (bool, error) {
 	return leader == c.clusteringConfig.InstanceName, nil
 }
 
+func (c *ClusterManager) targetNames(ctx context.Context) (map[string]struct{}, error) {
+	keys, err := c.store.Config.Keys(ctx, "targets")
+	if err != nil {
+		return nil, err
+	}
+	names := make(map[string]struct{}, len(keys))
+	for _, k := range keys {
+		names[k] = struct{}{}
+	}
+	return names, nil
+}
+
 func (c *ClusterManager) snapshotMembers() map[string]*Member {
 	c.mm.RLock()
 	defer c.mm.RUnlock()
@@ -383,7 +431,7 @@ func (c *ClusterManager) snapshotMembers() map[string]*Member {
 
 func (c *ClusterManager) reconcileAssignments(ctx context.Context, members map[string]*Member) error {
 	// 1. List all known targets
-	targets, err := c.store.Config.Keys("targets")
+	targets, err := c.store.Config.Keys(ctx, "targets")
 	if err != nil {
 		return err
 	}
@@ -763,4 +811,14 @@ func (c *ClusterManager) asyncVerifyLock(ctx context.Context, target, expectHold
 			}
 		}
 	}()
+}
+
+func watchEventErr(ev *store.Event[any], ok bool) error {
+	if !ok {
+		return store.ErrClosed
+	}
+	if ev != nil && ev.Err != nil {
+		return ev.Err
+	}
+	return store.ErrWatchOverflow
 }

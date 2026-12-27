@@ -1,12 +1,14 @@
 package utils
 
 import (
+	"context"
+
 	"github.com/openconfig/gnmic/pkg/api/types"
 	"github.com/zestor-dev/zestor/store"
 )
 
-func GetConfigMaps(s store.Store[any]) (map[string]*types.TargetConfig, map[string]map[string]any, map[string]map[string]any, error) {
-	tgm, err := s.List("targets")
+func GetConfigMaps(ctx context.Context, s store.Store[any]) (map[string]*types.TargetConfig, map[string]map[string]any, map[string]map[string]any, error) {
+	tgm, err := s.List(ctx, "targets")
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -16,7 +18,7 @@ func GetConfigMaps(s store.Store[any]) (map[string]*types.TargetConfig, map[stri
 			tcs[n] = tc
 		}
 	}
-	egm, err := s.List("processors")
+	egm, err := s.List(ctx, "processors")
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -26,7 +28,7 @@ func GetConfigMaps(s store.Store[any]) (map[string]*types.TargetConfig, map[stri
 			eps[n] = ep
 		}
 	}
-	agm, err := s.List("actions")
+	agm, err := s.List(ctx, "actions")
 	if err != nil {
 		return nil, nil, nil, err
 	}

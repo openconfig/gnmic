@@ -107,7 +107,7 @@ func lockKey(name string) string { return "gnmic/lab/targets/" + name }
 func startClusteredTargetsManager(t *testing.T, l lockers.Locker, reconcileInterval time.Duration) *TargetsManager {
 	t.Helper()
 	st := testutil.NewTestStore(t)
-	if _, err := st.Config.Set("clustering", "clustering", &config.Clustering{ClusterName: "lab", InstanceName: "node1"}); err != nil {
+	if _, err := st.Config.Set(context.Background(), "clustering", "clustering", &config.Clustering{ClusterName: "lab", InstanceName: "node1"}); err != nil {
 		t.Fatal(err)
 	}
 	seedSubscription(t, st, "ifaces")
@@ -124,7 +124,7 @@ func startClusteredTargetsManager(t *testing.T, l lockers.Locker, reconcileInter
 
 func seedTimedTarget(t *testing.T, tm *TargetsManager, name string, timeout time.Duration) {
 	t.Helper()
-	_, err := tm.store.Config.Set("targets", name, &types.TargetConfig{
+	_, err := tm.store.Config.Set(context.Background(), "targets", name, &types.TargetConfig{
 		Name:          name,
 		Address:       "127.0.0.1:1",
 		Timeout:       timeout,
@@ -137,7 +137,7 @@ func seedTimedTarget(t *testing.T, tm *TargetsManager, name string, timeout time
 
 func assignToSelf(t *testing.T, tm *TargetsManager, name string) {
 	t.Helper()
-	if _, err := tm.store.Config.Set("assignments", name, map[string]string{"target": name, "member": "node1"}); err != nil {
+	if _, err := tm.store.Config.Set(context.Background(), "assignments", name, map[string]string{"target": name, "member": "node1"}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -169,7 +169,7 @@ func TestStart_lockHeldElsewhereDoesNotBlockEventLoop(t *testing.T) {
 	assignToSelf(t, tm, "b")
 	time.Sleep(100 * time.Millisecond)
 
-	if _, _, err := tm.store.Config.Delete("targets", "a"); err != nil {
+	if _, _, err := tm.store.Config.Delete(context.Background(), "targets", "a"); err != nil {
 		t.Fatal(err)
 	}
 	if !eventually(3*time.Second, func() bool { return tm.Lookup("a") == nil && l.holder(lockKey("a")) == "" }) {
@@ -200,7 +200,7 @@ func TestReconcile_removesTargetsWhoseDeleteWasDropped(t *testing.T) {
 	assignToSelf(t, tm, "blocker")
 	time.Sleep(200 * time.Millisecond)
 	for i := range n {
-		if _, _, err := tm.store.Config.Delete("targets", fmt.Sprintf("t%03d", i)); err != nil {
+		if _, _, err := tm.store.Config.Delete(context.Background(), "targets", fmt.Sprintf("t%03d", i)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -321,7 +321,7 @@ func TestReconcile_appliesStoredConfigToRunningTarget(t *testing.T) {
 		Address:       "127.0.0.1:1",
 		Subscriptions: []string{"ifaces", "components"},
 	}
-	if _, err := tm.store.Config.Set("targets", "sw1", stored); err != nil {
+	if _, err := tm.store.Config.Set(context.Background(), "targets", "sw1", stored); err != nil {
 		t.Fatal(err)
 	}
 	mt := newManagedTarget("sw1", &types.TargetConfig{
@@ -362,7 +362,7 @@ func TestReconcile_skipsRunningTargetWithStoredConfig(t *testing.T) {
 		Subscriptions:      []string{"ifaces"},
 		GRPCReadBufferSize: &readBuf,
 	}
-	if _, err := tm.store.Config.Set("targets", "sw1", cfg); err != nil {
+	if _, err := tm.store.Config.Set(context.Background(), "targets", "sw1", cfg); err != nil {
 		t.Fatal(err)
 	}
 	running := cfg.DeepCopy()

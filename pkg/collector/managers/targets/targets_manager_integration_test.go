@@ -7,8 +7,8 @@ import (
 	"time"
 
 	"github.com/openconfig/gnmic/pkg/api/types"
-	collstore "github.com/openconfig/gnmic/pkg/collector/store"
 	"github.com/openconfig/gnmic/pkg/collector/managers/testutil"
+	collstore "github.com/openconfig/gnmic/pkg/collector/store"
 	"github.com/openconfig/gnmic/pkg/config"
 	"github.com/openconfig/gnmic/pkg/pipeline"
 	"github.com/prometheus/client_golang/prometheus"
@@ -16,7 +16,7 @@ import (
 
 func seedSubscription(t *testing.T, st *collstore.Store, name string) {
 	t.Helper()
-	_, err := st.Config.Set("subscriptions", name, &types.SubscriptionConfig{
+	_, err := st.Config.Set(context.Background(), "subscriptions", name, &types.SubscriptionConfig{
 		Name:       name,
 		Paths:      []string{"/"},
 		Mode:       "STREAM",
@@ -29,7 +29,7 @@ func seedSubscription(t *testing.T, st *collstore.Store, name string) {
 
 func seedTarget(t *testing.T, st *collstore.Store, name, address string) {
 	t.Helper()
-	_, err := st.Config.Set("targets", name, &types.TargetConfig{
+	_, err := st.Config.Set(context.Background(), "targets", name, &types.TargetConfig{
 		Name:          name,
 		Address:       address,
 		Subscriptions: []string{"ifaces"},
@@ -98,7 +98,7 @@ func TestTargetsManager_Start_appliesTargetFromStore(t *testing.T) {
 
 func TestTargetsManager_Start_skipsUnassignedTargetInCluster(t *testing.T) {
 	st := testutil.NewTestStore(t)
-	if _, err := st.Config.Set("clustering", "clustering", &config.Clustering{
+	if _, err := st.Config.Set(context.Background(), "clustering", "clustering", &config.Clustering{
 		ClusterName:  "lab",
 		InstanceName: "node1",
 	}); err != nil {
@@ -120,7 +120,7 @@ func TestTargetsManager_Start_skipsUnassignedTargetInCluster(t *testing.T) {
 
 func TestTargetsManager_Start_appliesAfterAssignment(t *testing.T) {
 	st := testutil.NewTestStore(t)
-	if _, err := st.Config.Set("clustering", "clustering", &config.Clustering{
+	if _, err := st.Config.Set(context.Background(), "clustering", "clustering", &config.Clustering{
 		ClusterName:  "lab",
 		InstanceName: "node1",
 	}); err != nil {
@@ -136,7 +136,7 @@ func TestTargetsManager_Start_appliesAfterAssignment(t *testing.T) {
 		t.Fatal("target should not be managed before assignment")
 	}
 
-	if _, err := st.Config.Set("assignments", "router1", map[string]string{
+	if _, err := st.Config.Set(context.Background(), "assignments", "router1", map[string]string{
 		"target": "router1",
 		"member": "node1",
 	}); err != nil {
@@ -158,7 +158,7 @@ func TestTargetsManager_Start_removesTargetOnDelete(t *testing.T) {
 	// below can sample any point in starting -> running -> failed.
 	waitForTargetState(t, tm, "router1", collstore.StateFailed, collstore.StateStarting, collstore.StateRunning)
 
-	if _, _, err := st.Config.Delete("targets", "router1"); err != nil {
+	if _, _, err := st.Config.Delete(context.Background(), "targets", "router1"); err != nil {
 		t.Fatalf("delete target: %v", err)
 	}
 

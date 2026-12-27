@@ -255,12 +255,16 @@ func (a *App) InitGlobalFlags() {
 }
 
 func (a *App) PreRunE(cmd *cobra.Command, args []string) error {
-	err := a.Config.ToStore(a.Store)
+	err := a.Config.ToStore(cmd.Context(), a.Store)
 	if err != nil {
 		return err
 	}
 	if a.Config.Debug {
-		fmt.Println(a.Store.Dump())
+		if dumper, ok := a.Store.(store.Dumper); ok {
+			if err := dumper.Dump(cmd.Context(), os.Stdout); err != nil {
+				return err
+			}
+		}
 	}
 	if a.Config.EnablePprof {
 		_, _, err := net.SplitHostPort(a.Config.GlobalFlags.PprofAddr)

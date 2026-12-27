@@ -5,6 +5,7 @@
 package apiserver
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -42,7 +43,7 @@ func TestHandleConfigApply_preservesTunnelTargets(t *testing.T) {
 		Name:    "router1",
 		Address: "10.0.0.1:57400",
 	}
-	if _, err := s.store.Config.Set("targets", static.Name, static); err != nil {
+	if _, err := s.store.Config.Set(context.Background(), "targets", static.Name, static); err != nil {
 		t.Fatalf("seed static target: %v", err)
 	}
 
@@ -51,7 +52,7 @@ func TestHandleConfigApply_preservesTunnelTargets(t *testing.T) {
 		TunnelTargetType: "GNMI_GNOI",
 		Subscriptions:    []string{"ifaces"},
 	}
-	if _, err := s.store.Config.Set("targets", tunnel.Name, tunnel); err != nil {
+	if _, err := s.store.Config.Set(context.Background(), "targets", tunnel.Name, tunnel); err != nil {
 		t.Fatalf("seed tunnel target: %v", err)
 	}
 
@@ -71,13 +72,13 @@ func TestHandleConfigApply_preservesTunnelTargets(t *testing.T) {
 		t.Fatalf("apply status %d", resp.StatusCode)
 	}
 
-	if _, ok, err := s.store.Config.Get("targets", "router1"); err != nil {
+	if _, ok, err := s.store.Config.Get(context.Background(), "targets", "router1"); err != nil {
 		t.Fatalf("get static target: %v", err)
 	} else if ok {
 		t.Fatal("expected static target router1 to be deleted when omitted from apply body")
 	}
 
-	got, ok, err := s.store.Config.Get("targets", "srl1")
+	got, ok, err := s.store.Config.Get(context.Background(), "targets", "srl1")
 	if err != nil {
 		t.Fatalf("get tunnel target: %v", err)
 	}

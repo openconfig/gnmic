@@ -15,7 +15,7 @@ func (s *Server) handleConfigInputsGet(w http.ResponseWriter, r *http.Request) {
 	vars := mux.Vars(r)
 	id := vars["id"]
 	if id == "" {
-		inputs, err := s.store.Config.List("inputs")
+		inputs, err := s.store.Config.List(r.Context(), "inputs")
 		if err != nil {
 			w.WriteHeader(http.StatusInternalServerError)
 			json.NewEncoder(w).Encode(APIErrors{Errors: []string{err.Error()}})
@@ -28,7 +28,7 @@ func (s *Server) handleConfigInputsGet(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	} else {
-		input, ok, err := s.store.Config.Get("inputs", id)
+		input, ok, err := s.store.Config.Get(r.Context(), "inputs", id)
 		if err != nil {
 			w.WriteHeader(http.StatusInternalServerError)
 			json.NewEncoder(w).Encode(APIErrors{Errors: []string{err.Error()}})
@@ -111,7 +111,7 @@ func (s *Server) handleConfigInputsPost(w http.ResponseWriter, r *http.Request) 
 	evps, ok := cfg["event-processors"].([]string)
 	if ok {
 		for _, ep := range evps {
-			_, ok, err := s.store.Config.Get("processors", ep)
+			_, ok, err := s.store.Config.Get(r.Context(), "processors", ep)
 			if err != nil {
 				w.WriteHeader(http.StatusInternalServerError)
 				json.NewEncoder(w).Encode(APIErrors{Errors: []string{err.Error()}})
@@ -128,7 +128,7 @@ func (s *Server) handleConfigInputsPost(w http.ResponseWriter, r *http.Request) 
 	outs, ok := cfg["outputs"].([]string)
 	if ok {
 		for _, out := range outs {
-			_, ok, err := s.store.Config.Get("outputs", out)
+			_, ok, err := s.store.Config.Get(r.Context(), "outputs", out)
 			if err != nil {
 				w.WriteHeader(http.StatusInternalServerError)
 				json.NewEncoder(w).Encode(APIErrors{Errors: []string{err.Error()}})
@@ -141,7 +141,7 @@ func (s *Server) handleConfigInputsPost(w http.ResponseWriter, r *http.Request) 
 			}
 		}
 	}
-	_, err = s.store.Config.Set("inputs", inputName, cfg)
+	_, err = s.store.Config.Set(r.Context(), "inputs", inputName, cfg)
 	if err != nil {
 		w.WriteHeader(http.StatusInternalServerError)
 		json.NewEncoder(w).Encode(APIErrors{Errors: []string{err.Error()}})
@@ -165,7 +165,7 @@ func (s *Server) handleConfigInputsDelete(w http.ResponseWriter, r *http.Request
 	id := vars["id"]
 	s.applyLock.RLock()
 	defer s.applyLock.RUnlock()
-	ok, _, err := s.store.Config.Delete("inputs", id)
+	ok, _, err := s.store.Config.Delete(r.Context(), "inputs", id)
 	if err != nil {
 		w.WriteHeader(http.StatusInternalServerError)
 		json.NewEncoder(w).Encode(APIErrors{Errors: []string{err.Error()}})

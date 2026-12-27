@@ -373,7 +373,7 @@ func (c *Config) Load(ctx context.Context) error {
 	return c.expandOSPathFlagValues()
 }
 
-func (c *Config) ToStore(s store.Store[any]) error {
+func (c *Config) ToStore(ctx context.Context, s store.Store[any]) error {
 	targets := make(map[string]any)
 	subscriptions := make(map[string]any)
 	processors := make(map[string]any)
@@ -411,58 +411,58 @@ func (c *Config) ToStore(s store.Store[any]) error {
 		actions[n] = a
 	}
 	// set all
-	err = s.SetAll("targets", targets)
+	err = s.SetMany(ctx, "targets", targets)
 	if err != nil {
 		return err
 	}
-	err = s.SetAll("subscriptions", subscriptions)
+	err = s.SetMany(ctx, "subscriptions", subscriptions)
 	if err != nil {
 		return err
 	}
 	// actions
-	err = s.SetAll("actions", actions)
+	err = s.SetMany(ctx, "actions", actions)
 	if err != nil {
 		return err
 	}
-	err = s.SetAll("processors", processors)
+	err = s.SetMany(ctx, "processors", processors)
 	if err != nil {
 		return err
 	}
-	err = s.SetAll("outputs", outputs)
+	err = s.SetMany(ctx, "outputs", outputs)
 	if err != nil {
 		return err
 	}
-	err = s.SetAll("inputs", inputs)
+	err = s.SetMany(ctx, "inputs", inputs)
 	if err != nil {
 		return err
 	}
 	//
-	_, err = s.Set("global-flags", "global-flags", c.GlobalFlags)
+	_, err = s.Set(ctx, "global-flags", "global-flags", c.GlobalFlags)
 	if err != nil {
 		return err
 	}
 	// clustering
-	_, err = s.Set("clustering", "clustering", c.Clustering)
+	_, err = s.Set(ctx, "clustering", "clustering", c.Clustering)
 	if err != nil {
 		return err
 	}
 	// gnmi server
-	_, err = s.Set("gnmi-server", "gnmi-server", c.GnmiServer)
+	_, err = s.Set(ctx, "gnmi-server", "gnmi-server", c.GnmiServer)
 	if err != nil {
 		return err
 	}
 	// api server
-	_, err = s.Set("api-server", "api-server", c.APIServer)
+	_, err = s.Set(ctx, "api-server", "api-server", c.APIServer)
 	if err != nil {
 		return err
 	}
 	// loader
-	_, err = s.Set("loader", "loader", c.Loader)
+	_, err = s.Set(ctx, "loader", "loader", c.Loader)
 	if err != nil {
 		return err
 	}
 	// tunnel server
-	_, err = s.Set("tunnel-server", "tunnel-server", c.TunnelServer)
+	_, err = s.Set(ctx, "tunnel-server", "tunnel-server", c.TunnelServer)
 	if err != nil {
 		return err
 	}
@@ -480,7 +480,7 @@ func (c *Config) ToStore(s store.Store[any]) error {
 			if key == "" {
 				continue
 			}
-			if _, err = s.Set("tunnel-target-matches", key, tm); err != nil {
+			if _, err = s.Set(ctx, "tunnel-target-matches", key, tm); err != nil {
 				return err
 			}
 		}

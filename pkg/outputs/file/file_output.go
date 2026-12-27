@@ -560,7 +560,7 @@ func (f *File) Close() error {
 }
 
 func (f *File) buildEventProcessors(logger *slog.Logger, eventProcessors []string) ([]formatters.EventProcessor, error) {
-	tcs, ps, acts, err := gutils.GetConfigMaps(f.store)
+	tcs, ps, acts, err := gutils.GetConfigMaps(context.Background(), f.store)
 	if err != nil {
 		return nil, err
 	}

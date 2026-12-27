@@ -174,7 +174,7 @@ func (o *clickhouseOutput) String() string {
 }
 
 func (o *clickhouseOutput) buildEventProcessors(logger *slog.Logger, names []string) ([]formatters.EventProcessor, error) {
-	tcs, ps, acts, err := pkgutils.GetConfigMaps(o.store)
+	tcs, ps, acts, err := pkgutils.GetConfigMaps(context.Background(), o.store)
 	if err != nil {
 		return nil, err
 	}
