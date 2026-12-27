@@ -287,7 +287,7 @@ func TestReconcile_syncsRunningTargetsWithConfigAndAssignments(t *testing.T) {
 	assignToSelf(t, tm, "missed")
 	tm.assignments["unassigned"] = struct{}{} // its unassignment event was dropped
 	for _, name := range []string{"deleted", "unassigned"} {
-		tm.targets[name] = newManagedTarget(name, &types.TargetConfig{Name: name, Address: "127.0.0.1:1"}, nil)
+		tm.targets[name] = newManagedTarget(name, &types.TargetConfig{Name: name, Address: "127.0.0.1:1"})
 		l.SetLock(lockKey(name), "node1")
 	}
 
@@ -328,7 +328,7 @@ func TestReconcile_appliesStoredConfigToRunningTarget(t *testing.T) {
 		Name:          "sw1",
 		Address:       "127.0.0.1:1",
 		Subscriptions: []string{"ifaces", "removed"},
-	}, nil)
+	})
 	mt.appliedSubscriptions = []string{"ifaces", "removed"}
 	tm.targets["sw1"] = mt
 
@@ -369,7 +369,7 @@ func TestReconcile_skipsRunningTargetWithStoredConfig(t *testing.T) {
 	if running.Outputs == nil {
 		t.Fatal("DeepCopy should allocate Outputs")
 	}
-	mt := newManagedTarget("sw1", running, nil)
+	mt := newManagedTarget("sw1", running)
 	mt.appliedSubscriptions = []string{"ifaces"}
 	tm.targets["sw1"] = mt
 

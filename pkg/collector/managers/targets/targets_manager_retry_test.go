@@ -36,14 +36,22 @@ func freeAddr(t *testing.T) string {
 
 func serveGNMI(t *testing.T, addr string) {
 	t.Helper()
+	serveGNMIServer(t, addr, capsOnlyServer{})
+}
+
+// serveGNMIServer serves srv on addr until the test ends or the returned
+// function is called.
+func serveGNMIServer(t *testing.T, addr string, srv gnmi.GNMIServer) (stop func()) {
+	t.Helper()
 	l, err := net.Listen("tcp", addr)
 	if err != nil {
 		t.Fatal(err)
 	}
 	s := grpc.NewServer()
-	gnmi.RegisterGNMIServer(s, capsOnlyServer{})
+	gnmi.RegisterGNMIServer(s, srv)
 	go func() { _ = s.Serve(l) }()
 	t.Cleanup(s.Stop)
+	return s.Stop
 }
 
 func retryTestConfig(name, addr string) *types.TargetConfig {

@@ -104,7 +104,7 @@ func TestApply_eventTagsInPlace(t *testing.T) {
 		Address:   "10.0.0.1:57400",
 		EventTags: map[string]string{"site": "alpha"},
 	}
-	mt := newManagedTarget("t1", cfg.DeepCopy(), nil)
+	mt := newManagedTarget("t1", cfg.DeepCopy())
 	tm.mu.Lock()
 	tm.targets["t1"] = mt
 	tm.mu.Unlock()
@@ -202,7 +202,7 @@ func TestSetIntendedState_requiresManagedTarget(t *testing.T) {
 
 func TestManagedTarget_lastError(t *testing.T) {
 	cfg := &types.TargetConfig{Name: "t1", Address: "10.0.0.1:57400"}
-	mt := newManagedTarget("t1", cfg, nil)
+	mt := newManagedTarget("t1", cfg)
 
 	mt.setLastError("boom")
 	if got := mt.getLastError(); got != "boom" {
@@ -216,7 +216,7 @@ func TestManagedTarget_lastError(t *testing.T) {
 
 func TestStopTargetSubscription_waitsForReader(t *testing.T) {
 	tm := newTargetsTestManager(t)
-	mt := newManagedTarget("t1", &types.TargetConfig{Name: "t1", Address: "10.0.0.1:57400"}, nil)
+	mt := newManagedTarget("t1", &types.TargetConfig{Name: "t1", Address: "10.0.0.1:57400"})
 
 	sctx, cfn := context.WithCancel(t.Context())
 	done := make(chan struct{})
@@ -248,13 +248,13 @@ func TestStopTargetSubscription_waitsForReader(t *testing.T) {
 
 func TestStopTargetSubscription_noReader(t *testing.T) {
 	tm := newTargetsTestManager(t)
-	mt := newManagedTarget("t1", &types.TargetConfig{Name: "t1", Address: "10.0.0.1:57400"}, nil)
+	mt := newManagedTarget("t1", &types.TargetConfig{Name: "t1", Address: "10.0.0.1:57400"})
 	tm.stopTargetSubscription(mt, "missing")
 }
 
 func TestApplySubscription_doesNotHoldWriteLockWhileWaiting(t *testing.T) {
 	tm := newTargetsTestManager(t)
-	mt := newManagedTarget("t1", &types.TargetConfig{Name: "t1", Address: "10.0.0.1:57400", Subscriptions: []string{"sub1"}}, nil)
+	mt := newManagedTarget("t1", &types.TargetConfig{Name: "t1", Address: "10.0.0.1:57400", Subscriptions: []string{"sub1"}})
 	tm.mu.Lock()
 	tm.targets["t1"] = mt
 	tm.mu.Unlock()

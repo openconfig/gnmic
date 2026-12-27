@@ -3,6 +3,7 @@ package targets_manager
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"hash/fnv"
 	"log/slog"
@@ -48,15 +49,17 @@ const (
 	// watch channels drop events when full, so an event alone cannot be
 	// relied on to stop a deleted target and release its lock.
 	defaultReconcileInterval = 30 * time.Second
+	// defaultCapabilitiesTimeout bounds the Capabilities request sent when a
+	// target starts, if its config sets no timeout. start runs on the event
+	// loop, so a device that never answers stops every later target event.
+	defaultCapabilitiesTimeout = 10 * time.Second
 )
 
 type ManagedTarget struct {
 	sync.RWMutex
 	Name string
-	cfg  *types.TargetConfig
 	T    *target.Target
 
-	tunServer *tunnel.Server
 	// reader
 	readerCtx    context.Context
 	readerCancel context.CancelFunc
@@ -79,6 +82,12 @@ type ManagedTarget struct {
 	// once. Protected by mu, not mt.Lock, which start holds while it waits.
 	lockCancel  context.CancelFunc
 	lockAborted bool
+	// lockHeld is set while this member holds the target's cluster lock.
+	// Protected by mt.Lock.
+	lockHeld bool
+	// disabled is set while the target is disabled through the API. A config
+	// change must not start it. Protected by mt.Lock.
+	disabled bool
 }
 
 func (mt *ManagedTarget) setLastError(msg string) {
@@ -119,13 +128,11 @@ func (mt *ManagedTarget) abortLockWait() {
 	mt.mu.Unlock()
 }
 
-func newManagedTarget(name string, cfg *types.TargetConfig, tunServer *tunnel.Server) *ManagedTarget {
+func newManagedTarget(name string, cfg *types.TargetConfig) *ManagedTarget {
 	nt := target.NewTarget(cfg)
 	mt := &ManagedTarget{
 		Name:                 name,
-		cfg:                  cfg,
 		T:                    nt,
-		tunServer:            tunServer,
 		mu:                   new(sync.Mutex),
 		readersCfn:           make(map[string]context.CancelFunc),
 		readersDone:          make(map[string]chan struct{}),
@@ -444,7 +451,7 @@ func (tm *TargetsManager) apply(name string, cfg *types.TargetConfig) {
 	tm.mu.Lock()
 	mt = tm.targets[name]
 	if mt == nil {
-		mt = newManagedTarget(name, cfg.DeepCopy(), tm.ts.tunServer)
+		mt = newManagedTarget(name, cfg.DeepCopy())
 		tm.targets[name] = mt
 		created = true
 	}
@@ -544,6 +551,10 @@ func (tm *TargetsManager) apply(name string, cfg *types.TargetConfig) {
 	}
 
 	// simply reconnect
+	// A pending retry must not see the states published below: it would take
+	// the target for started and end, and the scheduleRetry call below would
+	// still find it pending.
+	mt.cancelRetry()
 	err := tm.stop(mt)
 	if err != nil {
 		tm.logger.Error("failed to stop target", "name", name, "error", err)
@@ -555,6 +566,10 @@ func (tm *TargetsManager) apply(name string, cfg *types.TargetConfig) {
 	mt.T.Config = cfg.DeepCopy()
 	mt.setOutputs(cfg.Outputs)
 	mt.setEventTags(cfg.EventTags)
+	if mt.disabled {
+		tm.logger.Info("target is disabled, new config applies when it is enabled", "name", name)
+		return
+	}
 	err = tm.start(mt)
 	if err != nil {
 		tm.logger.Error("failed to start target", "name", name, "error", err)
@@ -619,8 +634,10 @@ func (tm *TargetsManager) retryLoop(ctx context.Context, mt *ManagedTarget) {
 			return
 		}
 		tm.logger.Info("retrying failed target", "name", mt.Name)
-		// close the half-open client a failed start leaves behind
+		// close the half-open client a failed start leaves behind, and
+		// release the lock it may have acquired: start acquires it again
 		tm.closeClient(mt)
+		tm.releaseLock(mt)
 		if err := tm.start(mt); err != nil {
 			tm.logger.Error("failed to start target", "name", mt.Name, "error", err)
 			mt.setLastError(err.Error())
@@ -682,18 +699,18 @@ func (tm *TargetsManager) probe(ctx context.Context, mt *ManagedTarget) error {
 	mt.RLock()
 	cfg := mt.T.Config
 	mt.RUnlock()
-	timeout := cfg.Timeout
-	if timeout <= 0 {
-		timeout = defaultTargetRetryTimer
-	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
+	ctx, cancel := context.WithTimeout(ctx, capabilitiesTimeout(cfg))
 	defer cancel()
 	pt := target.NewTarget(cfg)
 	defer pt.Close()
-	if err := pt.CreateGNMIClient(ctx, tm.targetGRPCOpts(ctx, mt)...); err != nil {
+	opts, err := tm.targetGRPCOpts(ctx, cfg)
+	if err != nil {
 		return err
 	}
-	_, err := pt.Capabilities(ctx)
+	if err := pt.CreateGNMIClient(ctx, opts...); err != nil {
+		return err
+	}
+	_, err = pt.Capabilities(ctx)
 	return err
 }
 
@@ -717,7 +734,10 @@ func (tm *TargetsManager) start(mt *ManagedTarget) error {
 	mt.T.Cfn = cfn
 
 	tm.logger.Info("creating gNMI client", "name", mt.Name)
-	err := mt.T.CreateGNMIClient(ctx, tm.targetGRPCOpts(ctx, mt)...)
+	opts, err := tm.targetGRPCOpts(ctx, mt.T.Config)
+	if err == nil {
+		err = mt.T.CreateGNMIClient(ctx, opts...)
+	}
 	if err != nil {
 		tm.logger.Error("failed to create gNMI client", "name", mt.Name, "error", err)
 		mt.setLastError(err.Error())
@@ -733,39 +753,25 @@ func (tm *TargetsManager) start(mt *ManagedTarget) error {
 		lockCancel()
 		if err != nil {
 			tm.logger.Error("failed to acquire lock for target", "name", mt.Name, "error", err)
+			// stop first: it leaves the target Stopped, and only a Failed
+			// target is retried.
+			_ = tm.stop(mt)
 			mt.setLastError(err.Error())
 			tm.setTargetState(mt.Name, collstore.StateFailed)
-			_ = tm.stop(mt)
 			return err
 		}
 		if !ok {
 			tm.logger.Error("failed to acquire lock for target", "name", mt.Name)
+			_ = tm.stop(mt)
 			mt.setLastError("lock not acquired")
 			tm.setTargetState(mt.Name, collstore.StateFailed)
-			_ = tm.stop(mt)
 			return fmt.Errorf("lock not acquired for target %s", mt.Name)
 		}
-		// keep lock
-		go func() {
-			doneCh, errCh := tm.locker.KeepLock(ctx, tm.targetLockKey(mt.Name))
-			for {
-				select {
-				case <-doneCh:
-					tm.logger.Info("lock for target released", "name", mt.Name)
-					return
-				case err := <-errCh:
-					tm.logger.Error("failed to maintain lock for target", "name", mt.Name, "error", err)
-					_ = tm.stop(mt)
-					mt.setLastError(err.Error())
-					tm.setTargetState(mt.Name, collstore.StateFailed)
-					return
-				case <-ctx.Done():
-					tm.logger.Info("lock for target released", "name", mt.Name)
-					_ = tm.stop(mt)
-					return
-				}
-			}
-		}()
+		mt.lockHeld = true
+		// Called here rather than in the goroutine, which could otherwise run
+		// after a stop and a new start, and keep the lock of that start.
+		doneCh, errCh := tm.locker.KeepLock(ctx, tm.targetLockKey(mt.Name))
+		go tm.watchLock(ctx, mt, doneCh, errCh)
 	}
 	tm.logger.Info("gNMI client created", "name", mt.Name)
 
@@ -773,7 +779,9 @@ func (tm *TargetsManager) start(mt *ManagedTarget) error {
 	go tm.watchConnState(ctx, mt, mt.T.Conn())
 
 	tm.logger.Info("target started", "name", mt.Name)
-	_, err = mt.T.Capabilities(ctx)
+	capsCtx, capsCancel := context.WithTimeout(ctx, capabilitiesTimeout(mt.T.Config))
+	_, err = mt.T.Capabilities(capsCtx)
+	capsCancel()
 	if err != nil {
 		tm.logger.Error("failed capabilities request", "name", mt.Name, "error", err)
 		mt.setLastError(err.Error())
@@ -836,21 +844,93 @@ func (tm *TargetsManager) lockTimeout(mt *ManagedTarget) time.Duration {
 	return defaultTargetLockTimeout
 }
 
-func (tm *TargetsManager) targetGRPCOpts(ctx context.Context, mt *ManagedTarget) []grpc.DialOption {
-	if mt.cfg.TunnelTargetType != "" {
-		return []grpc.DialOption{grpc.WithContextDialer(tm.tunDialerFn(ctx, mt))}
+// capabilitiesTimeout is how long to wait for a target's answer to a
+// Capabilities request.
+func capabilitiesTimeout(cfg *types.TargetConfig) time.Duration {
+	if cfg != nil && cfg.Timeout > 0 {
+		return cfg.Timeout
 	}
-	return nil
+	return defaultCapabilitiesTimeout
 }
 
-func (tm *TargetsManager) tunDialerFn(ctx context.Context, mt *ManagedTarget) func(context.Context, string) (net.Conn, error) {
+// watchLock waits until one start of a target, whose context is ctx, is
+// stopped or loses its cluster lock. If the lock is lost, another member may
+// collect the target: stop it, and retry until the lock is acquired again or
+// the target is assigned to another member.
+func (tm *TargetsManager) watchLock(ctx context.Context, mt *ManagedTarget, doneCh <-chan struct{}, errCh <-chan error) {
+	err := errors.New("lock released unexpectedly")
+	select {
+	case <-ctx.Done():
+	case err = <-errCh:
+	case <-doneCh:
+		// some lockers report an error and close doneCh at once
+		select {
+		case err = <-errCh:
+		default:
+		}
+	}
+
+	mt.Lock()
+	defer mt.Unlock()
+	if tm.ctx.Err() != nil {
+		// the manager is shutting down
+		_ = tm.stop(mt)
+		return
+	}
+	// Every stop cancels ctx while it holds mt.Lock, and releases the lock
+	// itself. The target may have been started again since: leave it alone.
+	if ctx.Err() != nil {
+		tm.logger.Info("lock for target released", "name", mt.Name)
+		return
+	}
+	tm.logger.Error("failed to maintain lock for target", "name", mt.Name, "error", err)
+	mt.cancelRetry()
+	_ = tm.stop(mt)
+	mt.setLastError(fmt.Sprintf("lost target lock: %v", err))
+	tm.setTargetState(mt.Name, collstore.StateFailed)
+	tm.scheduleRetry(mt)
+}
+
+// releaseLock releases the target's cluster lock if this member holds it.
+// Callers hold mt.Lock.
+func (tm *TargetsManager) releaseLock(mt *ManagedTarget) {
+	if !mt.lockHeld {
+		return
+	}
+	mt.lockHeld = false
+	tm.logger.Info("releasing lock for target", "name", mt.Name)
+	if err := tm.locker.Unlock(tm.ctx, tm.targetLockKey(mt.Name)); err != nil {
+		tm.logger.Error("failed to release lock for target", "name", mt.Name, "error", err)
+	}
+}
+
+// targetGRPCOpts returns the dial options specific to the collector: a tunnel
+// target is dialed through the tunnel server, which must be running.
+func (tm *TargetsManager) targetGRPCOpts(ctx context.Context, cfg *types.TargetConfig) ([]grpc.DialOption, error) {
+	if cfg.TunnelTargetType == "" {
+		return nil, nil
+	}
+	// The tunnel server starts in its own goroutine.
+	waitCtx, cancel := context.WithTimeout(ctx, cfg.Timeout)
+	defer cancel()
+	if !tm.ts.waitReady(waitCtx) {
+		return nil, errors.New("tunnel server is not ready")
+	}
+	if tm.ts.tunServer == nil {
+		return nil, errors.New("tunnel-target-type is set but no tunnel server is running")
+	}
+	return []grpc.DialOption{grpc.WithContextDialer(tm.tunDialerFn(ctx, tm.ts.tunServer, cfg))}, nil
+}
+
+func (tm *TargetsManager) tunDialerFn(ctx context.Context, tunServer *tunnel.Server, cfg *types.TargetConfig) func(context.Context, string) (net.Conn, error) {
+	name, timeout := cfg.Name, cfg.Timeout
+	tt := tunnel.Target{ID: name, Type: cfg.TunnelTargetType}
 	return func(_ context.Context, _ string) (net.Conn, error) {
-		tt := tunnel.Target{ID: mt.cfg.Name, Type: mt.cfg.TunnelTargetType}
-		ctx, cancel := context.WithTimeout(ctx, mt.cfg.Timeout)
+		ctx, cancel := context.WithTimeout(ctx, timeout)
 		defer cancel()
-		conn, err := tunnel.ServerConn(ctx, tm.ts.tunServer, &tt)
+		conn, err := tunnel.ServerConn(ctx, tunServer, &tt)
 		if err != nil {
-			tm.logger.Error("failed dialing tunnel connection for target", "name", mt.Name, "error", err)
+			tm.logger.Error("failed dialing tunnel connection for target", "name", name, "error", err)
 			return nil, err
 		}
 		return conn, nil
@@ -865,6 +945,7 @@ func (tm *TargetsManager) stop(mt *ManagedTarget) error {
 	tm.setTargetState(mt.Name, collstore.StateStopping)
 	tm.closeClient(mt)
 	tm.setTargetState(mt.Name, collstore.StateStopped)
+	mt.lockHeld = false
 	if tm.locker != nil && tm.incluster {
 		tm.logger.Info("releasing lock for target", "name", mt.Name)
 		err := tm.locker.Unlock(tm.ctx, tm.targetLockKey(mt.Name))
@@ -1140,10 +1221,17 @@ func (tm *TargetsManager) Lookup(name string) *ManagedTarget {
 	return tm.targets[name]
 }
 
+// ForEach calls fn for each managed target. It does not hold tm.mu while fn
+// runs: fn may lock the target, and a starting target holds that lock while it
+// takes tm.mu to publish its state.
 func (tm *TargetsManager) ForEach(fn func(*ManagedTarget)) {
 	tm.mu.RLock()
-	defer tm.mu.RUnlock()
+	targets := make([]*ManagedTarget, 0, len(tm.targets))
 	for _, mt := range tm.targets {
+		targets = append(targets, mt)
+	}
+	tm.mu.RUnlock()
+	for _, mt := range targets {
 		fn(mt)
 	}
 }
@@ -1162,6 +1250,7 @@ func (tm *TargetsManager) SetIntendedState(name string, state string) bool {
 	currentState := tm.getTargetStateStr(name)
 	switch state {
 	case collstore.IntendedStateEnabled:
+		mt.disabled = false
 		if currentState == collstore.StateRunning || currentState == collstore.StateStarting {
 			return false
 		}
@@ -1169,12 +1258,14 @@ func (tm *TargetsManager) SetIntendedState(name string, state string) bool {
 			// close the client the failed start left, as a retry does
 			mt.cancelRetry()
 			tm.closeClient(mt)
+			tm.releaseLock(mt)
 		}
 		if err := tm.start(mt); err != nil {
 			mt.setLastError(err.Error())
 			tm.scheduleRetry(mt)
 		}
 	case collstore.IntendedStateDisabled:
+		mt.disabled = true
 		mt.cancelRetry()
 		if currentState == collstore.StateStopped || currentState == collstore.StateStopping {
 			return false
