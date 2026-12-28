@@ -561,8 +561,8 @@ github.com/yuin/goldmark v1.2.1/go.mod h1:3hX8gzYuyVAZsxl0MRgGTJEmQBFcNTphYh9dec
 github.com/yuin/goldmark v1.4.13/go.mod h1:6yULJ656Px+3vBD8DxQVa3kxgyrAnzto9xy5taEt/CY=
 github.com/zeebo/xxh3 v1.1.0 h1:s7DLGDK45Dyfg7++yxI0khrfwq9661w9EN78eP/UZVs=
 github.com/zeebo/xxh3 v1.1.0/go.mod h1:IisAie1LELR4xhVinxWS5+zf1lA4p0MW4T+w+W07F5s=
-github.com/zestor-dev/zestor v0.0.6 h1:XDYGsm79VXyDHKd1K1++oKN0U7yc1GE6L6Qzn6a5kb4=
-github.com/zestor-dev/zestor v0.0.6/go.mod h1:JX9pc95VZj4rg1012U8OjhKA0bq6kljpjLW1pi05OBw=
+github.com/zestor-dev/zestor v0.0.8 h1:S7MdCji+KhC3D2uyxxUe5YTh8tLQJiVIqnjYt4nd+gw=
+github.com/zestor-dev/zestor v0.0.8/go.mod h1:JX9pc95VZj4rg1012U8OjhKA0bq6kljpjLW1pi05OBw=
 go.opentelemetry.io/auto/sdk v1.2.1 h1:jXsnJ4Lmnqd11kwkBV2LgLoFMZKizbCi5fNZ/ipaZ64=
 go.opentelemetry.io/auto/sdk v1.2.1/go.mod h1:KRTj+aOaElaLi+wW1kO/DZRXwkF4C5xPbEe3ZiIhN7Y=
 go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp v0.71.0 h1:3g7B90UzBltIDKq1/5mrTGxTnOFDV0ICOhLoxiZ8jlg=

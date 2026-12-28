@@ -14,10 +14,10 @@ import (
 	"github.com/openconfig/gnmic/pkg/outputs"
 )
 
-// With a watch buffer of 1, concurrent writers overflow the outputs watch over
-// and over. Once they stop, the running outputs must match the store exactly
+// With a watch buffer of 1, concurrent writers keep the outputs watch behind, so
+// it merges changes. Once they stop, the running outputs must match the store exactly
 // (names, configs, types) and every running output must be in state Running.
-func TestOutputsManager_overflowStressConverges(t *testing.T) {
+func TestOutputsManager_slowWatchStressConverges(t *testing.T) {
 	if testing.Short() {
 		t.Skip("stress test")
 	}

@@ -235,7 +235,9 @@ func (m *blockingStartInput) Start(ctx context.Context, name string, cfg map[str
 	return m.mockInput.Start(ctx, name, cfg, opts...)
 }
 
-func TestInputsManager_watchOverflowReconcilesRunningInputs(t *testing.T) {
+// Changes made while the manager is busy exceed the watch buffer and are merged.
+// The running inputs must still end up matching the store.
+func TestInputsManager_slowWatchUpdatesRunningInputs(t *testing.T) {
 	t.Setenv(collstore.WatchBufferSizeEnv, "8")
 
 	mgr, st, cancel := newInputsTestManager(t)
@@ -333,7 +335,7 @@ func TestInputsManager_watchOverflowReconcilesRunningInputs(t *testing.T) {
 	mgr.mu.RUnlock()
 	_, keepUpdates, keepClosed := keep.snapshot()
 	_, _, goneClosed := gone.snapshot()
-	t.Fatalf("overflow recovery incomplete: keep=%v gone=%v new=%v keepClosed=%v goneClosed=%v updates=%d",
+	t.Fatalf("merged changes not applied: keep=%v gone=%v new=%v keepClosed=%v goneClosed=%v updates=%d",
 		keepOK, goneOK, newOK, keepClosed, goneClosed, keepUpdates)
 }
 
@@ -362,7 +364,7 @@ func runningInput(t *testing.T, mgr *InputsManager, name string) *mockInput {
 }
 
 // Reconcile reports every configured input. One already running with the same
-// config must not be updated, or every overflow restarts every input.
+// config must not be updated, or every reconcile restarts every input.
 func TestInputsManager_createSameConfigSkipsUpdate(t *testing.T) {
 	mgr, _, cancel := newInputsTestManager(t)
 	defer cancel()

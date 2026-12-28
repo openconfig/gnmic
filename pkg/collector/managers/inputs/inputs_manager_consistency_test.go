@@ -108,9 +108,9 @@ func TestInputsManager_deleteThenRecreateKeepsNewConfig(t *testing.T) {
 	waitForInputState(t, mgr, "in1", collstore.StateRunning)
 }
 
-// Processor updates lost to an overflow must reach the inputs that use the
-// processor once the watch restarts.
-func TestInputsManager_processorsOverflowReappliesUpdates(t *testing.T) {
+// Processor updates beyond the watch buffer must all reach the inputs that use
+// the processors.
+func TestInputsManager_slowWatchAppliesProcessorUpdates(t *testing.T) {
 	t.Setenv(collstore.WatchBufferSizeEnv, "2")
 	mgr, st, cancel := newInputsTestManager(t)
 	in := &procInput{updating: make(chan struct{}), unblock: make(chan struct{})}

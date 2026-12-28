@@ -272,7 +272,9 @@ func (m *blockingInitOutput) Init(ctx context.Context, name string, cfg map[stri
 	return m.mockOutput.Init(ctx, name, cfg, opts...)
 }
 
-func TestOutputsManager_watchOverflowReconcilesRunningOutputs(t *testing.T) {
+// Changes made while the manager is busy exceed the watch buffer and are merged.
+// The running outputs must still end up matching the store.
+func TestOutputsManager_slowWatchUpdatesRunningOutputs(t *testing.T) {
 	t.Setenv(collstore.WatchBufferSizeEnv, "8")
 
 	mgr, st, _, cancel := newOutputsTestManager(t)
@@ -366,7 +368,7 @@ func TestOutputsManager_watchOverflowReconcilesRunningOutputs(t *testing.T) {
 	_, goneOK := mgr.outputs["gone"]
 	_, newOK := mgr.outputs["new"]
 	mgr.mu.RUnlock()
-	t.Fatalf("overflow recovery incomplete: keep=%v gone=%v new=%v keepClosed=%v goneClosed=%v updates=%d",
+	t.Fatalf("merged changes not applied: keep=%v gone=%v new=%v keepClosed=%v goneClosed=%v updates=%d",
 		keepOK, goneOK, newOK, keep.isClosed(), gone.isClosed(), keep.updates())
 }
 
@@ -690,7 +692,7 @@ func runningOutput(t *testing.T, mgr *OutputsManager, name string) *mockOutput {
 }
 
 // Reconcile reports every configured output. One already running with the
-// same config must not be updated, or every overflow restarts every output.
+// same config must not be updated, or every reconcile restarts every output.
 func TestOutputsManager_createSameConfigSkipsUpdate(t *testing.T) {
 	mgr, _, _, cancel := newOutputsTestManager(t)
 	defer cancel()

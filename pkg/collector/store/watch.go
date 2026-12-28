@@ -32,7 +32,15 @@ func WatchBufferSize() int {
 	return n
 }
 
-// WatchBufferOption returns the zestor watch option for the configured buffer size.
+// WatchBufferOption returns the zestor watch option used by every collector
+// store watch: the configured buffer size, with coalescing. A watcher that falls
+// further behind gets only the latest change of each object instead of losing
+// its watch, so it still ends up with what the store holds. It may not see the
+// values in between, or changes to different objects in the order they were made.
 func WatchBufferOption() zstore.WatchOption[any] {
-	return zstore.WithBufferSize[any](WatchBufferSize())
+	size, coalesce := zstore.WithBufferSize[any](WatchBufferSize()), zstore.WithCoalescing[any]()
+	return func(cfg *zstore.WatchCfg[any]) {
+		size(cfg)
+		coalesce(cfg)
+	}
 }

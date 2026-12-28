@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-// reconcileOutputs after a watch overflow, with every output already running
+// reconcileOutputs after a watch restart, with every output already running
 // its stored config: the common case, which must not restart anything.
 func BenchmarkReconcileOutputsUnchanged(b *testing.B) {
 	for _, n := range []int{50, 500} {

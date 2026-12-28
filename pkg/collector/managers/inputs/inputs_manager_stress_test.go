@@ -14,10 +14,10 @@ import (
 	"github.com/openconfig/gnmic/pkg/inputs"
 )
 
-// With a watch buffer of 1, concurrent writers overflow the inputs watch over
-// and over. Once they stop, the running inputs must match the store exactly
+// With a watch buffer of 1, concurrent writers keep the inputs watch behind, so
+// it merges changes. Once they stop, the running inputs must match the store exactly
 // (names, configs, types) and every running input must be in state Running.
-func TestInputsManager_overflowStressConverges(t *testing.T) {
+func TestInputsManager_slowWatchStressConverges(t *testing.T) {
 	if testing.Short() {
 		t.Skip("stress test")
 	}

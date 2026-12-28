@@ -280,9 +280,14 @@ For subscribe-mode tunnel server usage (non-collector), see [Tunnel Server](../t
 
 ## Store Watch Buffer
 
-The collector's components follow the config and state stores through watches. Each watch buffers up to 1024 pending changes by default. A component that falls further behind, for example during an apply or a loader update that changes more objects at once, re-reads the store and reconciles. The same applies to `/api/v1/sse/{kind}` clients, whose stream is closed so they reconnect.
+The collector's components follow the config and state stores through watches. Each watch buffers up to 1024 pending changes by default. A component that falls further behind, for example during an apply or a loader update that changes more objects at once, receives only the latest change of each object until it has caught up. The same applies to `/api/v1/sse/{kind}` clients: a slow client still ends up with the current state, but may not see every state in between.
 
-Set the `GNMIC_STORE_WATCH_BUFFER_SIZE` environment variable to change the buffer size. Larger values reduce reconciliations during large changes at the cost of memory.
+Because changes can be merged, an SSE client should:
+
+- Treat `create` and `update` events alike: store the object they carry. An object deleted and created again can arrive as a single `update`.
+- Ignore a `delete` for a name it does not know. An object created and deleted while the client was behind arrives as only a `delete`.
+
+Set the `GNMIC_STORE_WATCH_BUFFER_SIZE` environment variable to change the buffer size. With a larger value, slow components and clients see more of the intermediate changes, at the cost of memory.
 
 ## Complete Example
 
