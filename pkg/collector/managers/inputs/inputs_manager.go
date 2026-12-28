@@ -90,10 +90,10 @@ func (mgr *InputsManager) Start(wg *sync.WaitGroup) error {
 					mgr.reconcileInputs()
 					continue
 				}
-				mgr.logger.Info("got input event", "event", ev)
+				mgr.logger.Info("got input event", "name", ev.Name, "event-type", ev.EventType)
 				cfg, ok := ev.Object.(map[string]any)
 				if !ok {
-					mgr.logger.Error("invalid input config", "event", ev)
+					mgr.logger.Error("invalid input config", "name", ev.Name, "type", fmt.Sprintf("%T", ev.Object))
 					continue
 				}
 
@@ -122,7 +122,7 @@ func (mgr *InputsManager) Start(wg *sync.WaitGroup) error {
 				}
 				cfg, ok := ev.Object.(map[string]any)
 				if !ok {
-					mgr.logger.Error("invalid processor config", "event", ev)
+					mgr.logger.Error("invalid processor config", "name", ev.Name, "type", fmt.Sprintf("%T", ev.Object))
 					continue
 				}
 				switch ev.EventType {
@@ -211,7 +211,7 @@ func (mgr *InputsManager) updateInput(name string, cfg map[string]any) {
 		return
 	}
 
-	mgr.logger.Info("updating input", "name", name, "cfg", cfg)
+	mgr.logger.Info("updating input", "name", name)
 	mi.Lock()
 	defer mi.Unlock()
 	err := mi.Impl.Update(cfg)
@@ -234,7 +234,7 @@ func (mgr *InputsManager) updateInput(name string, cfg map[string]any) {
 	mi.Cfg = cfg
 	mgr.mu.Unlock()
 	mgr.setUpdateError(name, "")
-	mgr.logger.Info("updated input", "name", name, "cfg", cfg)
+	mgr.logger.Info("updated input", "name", name)
 }
 
 // reconcileInputs brings the running inputs in line with the store after the

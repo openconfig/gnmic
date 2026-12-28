@@ -24,7 +24,7 @@ func (s *Server) handleConfigTunnelTargetMatchesGet(w http.ResponseWriter, r *ht
 			json.NewEncoder(w).Encode(APIErrors{Errors: []string{err.Error()}})
 			return
 		}
-		err = json.NewEncoder(w).Encode(targets)
+		err = json.NewEncoder(w).Encode(s.redact(targets))
 		if err != nil {
 			w.WriteHeader(http.StatusInternalServerError)
 			json.NewEncoder(w).Encode(APIErrors{Errors: []string{err.Error()}})
@@ -43,7 +43,7 @@ func (s *Server) handleConfigTunnelTargetMatchesGet(w http.ResponseWriter, r *ht
 		json.NewEncoder(w).Encode(APIErrors{Errors: []string{fmt.Sprintf("target %s not found", id)}})
 		return
 	}
-	err = json.NewEncoder(w).Encode(tc)
+	err = json.NewEncoder(w).Encode(s.redact(tc))
 	if err != nil {
 		w.WriteHeader(http.StatusInternalServerError)
 		json.NewEncoder(w).Encode(APIErrors{Errors: []string{err.Error()}})

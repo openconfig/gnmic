@@ -55,7 +55,7 @@ func (tm *TargetsManager) setAssigned(name string, v bool) {
 			if tok {
 				tm.apply(name, tcfg)
 			} else {
-				tm.logger.Error("target config is not a types.TargetConfig", "target", name, "config", cfg)
+				tm.logger.Error("target config is not a types.TargetConfig", "target", name, "type", fmt.Sprintf("%T", cfg))
 			}
 		} else {
 			tm.logger.Error(" assignedtarget config not found", "target", name)

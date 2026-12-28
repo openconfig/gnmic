@@ -260,6 +260,23 @@ func (l *serviceLocker) Deregister(id string) error {
 	return nil
 }
 
+// Cancelling the watch while an update is on its way, as a leader that steps
+// down does, used to panic with "send on closed channel".
+func TestMembership_cancelDuringUpdate(t *testing.T) {
+	l := &serviceLocker{FakeLocker: testutil.NewFakeLocker(), push: make(chan []*lockers.Service)}
+	m := NewMembership(l, &config.Clustering{ClusterName: "lab"}, slog.New(slog.DiscardHandler))
+	for range 5000 {
+		ch, cancel, err := m.Watch(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		l.push <- []*lockers.Service{{ID: "node1", Address: "a:1"}}
+		cancel()
+		for range ch { // ends once the sender has closed it
+		}
+	}
+}
+
 func TestMembership(t *testing.T) {
 	l := &serviceLocker{
 		FakeLocker: testutil.NewFakeLocker(),

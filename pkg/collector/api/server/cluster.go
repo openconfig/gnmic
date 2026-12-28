@@ -364,7 +364,7 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	configs := make(map[string]any)
 	for k, v := range res {
-		configs[k] = v
+		configs[k] = s.redact(v)
 	}
 	sanitizedRes := sanitizeConfig(configs)
 	err = json.NewEncoder(w).Encode(sanitizedRes)

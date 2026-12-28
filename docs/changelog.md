@@ -9,6 +9,12 @@ tags:
 
 - Collector mode:
 
+    - Target passwords and tokens are now redacted in every REST API response unless `expose-target-secrets` is set. `GET /api/v1/config`, `/api/v1/config/tunnel-target-matches` and the `/api/v1/sse/{kind}` streams returned them in clear text.
+
+    - Creating an input no longer prints the request body to stdout, and the logs no longer contain the configs of targets, inputs and outputs that change, which include credentials.
+
+    - Fixed a `send on closed channel` panic when an instance lost cluster leadership while a membership update was being delivered.
+
     - Store watch buffer size defaults to 1024 and can be changed with `GNMIC_STORE_WATCH_BUFFER_SIZE`. The previous zestor default of 128 dropped or overflowed watches when a loader or apply wrote more than 128 objects at once.
 
     - A component or `/api/v1/sse/{kind}` client that falls behind by more than the watch buffer now receives the latest change of each object. Previously the component had to re-read the store, and the SSE stream was closed.
