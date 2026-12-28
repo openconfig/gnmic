@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"sync"
 	"time"
 
 	"github.com/openconfig/gnmi/proto/gnmi"
@@ -21,6 +22,7 @@ import (
 	"google.golang.org/grpc"
 
 	"github.com/openconfig/gnmic/pkg/api"
+	"github.com/openconfig/gnmic/pkg/api/target"
 	"github.com/openconfig/gnmic/pkg/api/types"
 	"github.com/openconfig/gnmic/pkg/config"
 	"github.com/openconfig/gnmic/pkg/lockers"
@@ -38,76 +40,247 @@ type subscriptionRequest struct {
 }
 
 func (a *App) TargetSubscribeStream(ctx context.Context, tc *types.TargetConfig) {
-	lockKey := a.targetLockKey(tc.Name)
-START:
-	nctx, cancel := context.WithCancel(ctx)
-	a.operLock.Lock()
-	if cfn, ok := a.targetsLockFn[tc.Name]; ok {
-		cfn()
-	}
-	a.targetsLockFn[tc.Name] = cancel
-	t, err := a.initTarget(tc)
-	a.operLock.Unlock()
-	if err != nil {
-		logging.LogErrUnlessCanceled(a.Logger, err, "failed to initialize target", "target", tc.Name)
-		return
-	}
-	select {
-	// check if the context was canceled before retrying
-	case <-nctx.Done():
-		return
-	default:
-		if a.locker != nil {
-			a.Logger.Info("acquiring lock for target", "target", tc.Name)
-			ok, err := a.locker.Lock(nctx, lockKey, []byte(a.Config.Clustering.InstanceName))
-			if err == lockers.ErrCanceled {
-				a.Logger.Info("lock attempt for target canceled", "target", tc.Name)
-				return
-			}
-			if err != nil {
-				logging.LogErrUnlessCanceled(a.Logger, err, "failed to lock target", "target", tc.Name)
-				time.Sleep(a.Config.LocalFlags.SubscribeLockRetry)
-				goto START
-			}
-			if !ok {
-				time.Sleep(a.Config.LocalFlags.SubscribeLockRetry)
-				goto START
-			}
-			a.Logger.Info("acquired lock for target", "target", tc.Name)
+	if a.locker == nil {
+		nctx, cancel := context.WithCancel(ctx)
+		gen := a.registerTargetAttempt(tc.Name, cancel)
+		t, err := a.newTarget(tc)
+		if err != nil {
+			cancel()
+			a.cleanupTargetGeneration(tc.Name, gen, nil)
+			logging.LogErrUnlessCanceled(a.Logger, err, "failed to initialize target", "target", tc.Name)
+			return
+		}
+		t.Cfn = cancel
+		if !a.publishTargetGeneration(tc.Name, gen, t, nctx) {
+			cancel()
+			a.cleanupTargetGeneration(tc.Name, gen, t)
+			return
 		}
 		a.Logger.Info("queuing target", "target", tc.Name)
-		a.targetsChan <- t
+		select {
+		case a.targetsChan <- t:
+		case <-nctx.Done():
+			cancel()
+			a.cleanupTargetGeneration(tc.Name, gen, t)
+			return
+		}
 		a.Logger.Info("subscribing to target", "target", tc.Name)
 		go func() {
-			err := a.clientSubscribe(nctx, tc)
+			err := a.clientSubscribeTarget(nctx, cancel, tc, t)
 			if err != nil {
 				logging.LogErrUnlessCanceled(a.Logger, err, "failed to subscribe")
 				return
 			}
 		}()
-		if a.locker != nil {
-			doneChan, errChan := a.locker.KeepLock(nctx, lockKey)
-			for {
-				select {
-				case <-nctx.Done():
-					logging.LogErrUnlessCanceled(a.Logger, nctx.Err(), "target stopped", "target", tc.Name)
-					return
-				case <-doneChan:
-					cancel()
-					a.Logger.Info("target lock removed", "target", tc.Name)
-					return
-				case err := <-errChan:
-					cancel()
-					logging.LogErrUnlessCanceled(a.Logger, err, "failed to maintain target lock", "target", tc.Name)
-					a.stopTarget(ctx, tc.Name)
-					if errors.Is(err, context.Canceled) {
-						return
-					}
-					time.Sleep(a.Config.LocalFlags.SubscribeLockRetry)
-					goto START
-				}
+		return
+	}
+
+	lockKey := a.targetLockKey(tc.Name)
+	hadConfig := a.targetConfigExists(tc.Name)
+	var prevGen uint64
+
+	for {
+		if ctx.Err() != nil {
+			if prevGen != 0 {
+				a.cleanupTargetGeneration(tc.Name, prevGen, nil)
+			}
+			return
+		}
+
+		nctx, cancel := context.WithCancel(ctx)
+		var gen uint64
+		if prevGen == 0 {
+			gen = a.registerTargetAttempt(tc.Name, cancel)
+		} else {
+			var ok bool
+			gen, ok = a.advanceTargetAttempt(tc.Name, prevGen, cancel)
+			if !ok {
+				cancel()
+				return
 			}
 		}
+
+		t, err := a.newTarget(tc)
+		if err != nil {
+			cancel()
+			a.cleanupTargetGeneration(tc.Name, gen, nil)
+			logging.LogErrUnlessCanceled(a.Logger, err, "failed to initialize target", "target", tc.Name)
+			return
+		}
+		t.Cfn = cancel
+
+		acquired, err := a.acquireTargetLock(ctx, nctx, cancel, tc.Name, lockKey, gen)
+		if err != nil || !acquired {
+			cancel()
+			t.Close()
+			a.cleanupTargetGeneration(tc.Name, gen, nil)
+			switch {
+			case errors.Is(err, context.DeadlineExceeded):
+				a.Logger.Info("timed out acquiring lock for target", "target", tc.Name)
+			case errors.Is(err, lockers.ErrCanceled) || errors.Is(err, context.Canceled):
+				a.Logger.Info("lock attempt for target canceled", "target", tc.Name)
+			case err != nil:
+				logging.LogErrUnlessCanceled(a.Logger, err, "failed to lock target", "target", tc.Name)
+			}
+			return
+		}
+
+		if !a.publishTargetGeneration(tc.Name, gen, t, nctx) {
+			cancel()
+			a.cleanupTargetGeneration(tc.Name, gen, t)
+			if !a.hasTargetAttempt(tc.Name) {
+				a.unlockTarget(ctx, tc.Name, lockKey)
+			}
+			return
+		}
+
+		a.Logger.Info("queuing target", "target", tc.Name)
+		select {
+		case a.targetsChan <- t:
+		case <-nctx.Done():
+			cancel()
+			if a.cleanupTargetGeneration(tc.Name, gen, t) {
+				a.unlockTarget(ctx, tc.Name, lockKey)
+			}
+			return
+		}
+
+		a.Logger.Info("subscribing to target", "target", tc.Name)
+		go func(subCtx context.Context, subCancel context.CancelFunc, targetCfg *types.TargetConfig, targetObj *target.Target) {
+			err := a.clientSubscribeTarget(subCtx, subCancel, targetCfg, targetObj)
+			if err != nil {
+				logging.LogErrUnlessCanceled(a.Logger, err, "failed to subscribe")
+				return
+			}
+		}(nctx, cancel, tc, t)
+
+		doneChan, errChan := a.locker.KeepLock(nctx, lockKey)
+		select {
+		case <-nctx.Done():
+			cancel()
+			logging.LogErrUnlessCanceled(a.Logger, nctx.Err(), "target stopped", "target", tc.Name)
+			a.cleanupTargetGeneration(tc.Name, gen, t)
+			return
+		case <-doneChan:
+			cancel()
+			a.Logger.Info("target lock removed", "target", tc.Name)
+			a.cleanupTargetGeneration(tc.Name, gen, t)
+			return
+		case err := <-errChan:
+			cancel()
+			logging.LogErrUnlessCanceled(a.Logger, err, "failed to maintain target lock", "target", tc.Name)
+			a.removeTargetRuntime(tc.Name, t)
+			if a.isCurrentTargetGen(tc.Name, gen) {
+				a.unlockTarget(ctx, tc.Name, lockKey)
+			}
+			if errors.Is(err, context.Canceled) || ctx.Err() != nil {
+				a.cleanupTargetGeneration(tc.Name, gen, nil)
+				return
+			}
+			if hadConfig && !a.targetConfigExists(tc.Name) {
+				a.cleanupTargetGeneration(tc.Name, gen, nil)
+				return
+			}
+			retryCtx, retryCancel := context.WithCancel(ctx)
+			if !a.replaceTargetAttemptCancel(tc.Name, gen, retryCancel) {
+				retryCancel()
+				return
+			}
+			slept := sleepWithContext(retryCtx, a.Config.LocalFlags.SubscribeLockRetry)
+			retryCancel()
+			if !slept || (hadConfig && !a.targetConfigExists(tc.Name)) {
+				a.cleanupTargetGeneration(tc.Name, gen, nil)
+				return
+			}
+			prevGen = gen
+		}
+	}
+}
+
+func (a *App) acquireTargetLock(parentCtx, nctx context.Context, cancel context.CancelFunc, targetName, lockKey string, gen uint64) (bool, error) {
+	deadline := a.targetLockAcquireTimeout()
+	retryInterval := a.targetLockRetryInterval(deadline)
+	instanceName := ""
+	if a.Config != nil && a.Config.Clustering != nil {
+		instanceName = a.Config.Clustering.InstanceName
+	}
+
+	var mu sync.Mutex
+	var acquired, timedOut bool
+	timer := time.AfterFunc(deadline, func() {
+		mu.Lock()
+		if !acquired {
+			timedOut = true
+			cancel()
+		}
+		mu.Unlock()
+	})
+	defer timer.Stop()
+
+	for {
+		if nctx.Err() != nil {
+			mu.Lock()
+			wasTimedOut := timedOut
+			mu.Unlock()
+			if wasTimedOut {
+				return false, context.DeadlineExceeded
+			}
+			return false, lockers.ErrCanceled
+		}
+
+		a.Logger.Info("acquiring lock for target", "target", targetName)
+		ok, err := a.locker.Lock(nctx, lockKey, []byte(instanceName))
+		if err == nil && ok {
+			mu.Lock()
+			if timedOut {
+				mu.Unlock()
+				if a.isCurrentTargetGen(targetName, gen) || !a.hasTargetAttempt(targetName) {
+					a.unlockTarget(parentCtx, targetName, lockKey)
+				}
+				return false, context.DeadlineExceeded
+			}
+			acquired = true
+			mu.Unlock()
+			timer.Stop()
+			a.Logger.Info("acquired lock for target", "target", targetName)
+			return true, nil
+		}
+
+		mu.Lock()
+		wasTimedOut := timedOut
+		mu.Unlock()
+		if wasTimedOut {
+			return false, context.DeadlineExceeded
+		}
+		if errors.Is(err, lockers.ErrCanceled) || errors.Is(err, context.Canceled) || nctx.Err() != nil {
+			return false, lockers.ErrCanceled
+		}
+		if err != nil {
+			logging.LogErrUnlessCanceled(a.Logger, err, "failed to lock target", "target", targetName)
+		}
+		if !sleepWithContext(nctx, retryInterval) {
+			mu.Lock()
+			wasTimedOut = timedOut
+			mu.Unlock()
+			if wasTimedOut {
+				return false, context.DeadlineExceeded
+			}
+			return false, lockers.ErrCanceled
+		}
+	}
+}
+
+func sleepWithContext(ctx context.Context, d time.Duration) bool {
+	if d <= 0 {
+		return ctx.Err() == nil
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
 	}
 }
 
@@ -159,7 +332,15 @@ func (a *App) clientSubscribe(ctx context.Context, tc *types.TargetConfig) error
 	if !ok {
 		return fmt.Errorf("unknown target name: %q", tc.Name)
 	}
+	if t.Cfn != nil {
+		t.Cfn()
+	}
+	gnmiCtx, cancel := context.WithCancel(ctx)
+	t.Cfn = cancel
+	return a.clientSubscribeTarget(gnmiCtx, cancel, tc, t)
+}
 
+func (a *App) clientSubscribeTarget(ctx context.Context, cancel context.CancelFunc, tc *types.TargetConfig, t *target.Target) error {
 	subscriptionsConfigs := t.Subscriptions
 	if len(subscriptionsConfigs) == 0 {
 		subscriptionsConfigs = a.Config.Subscriptions
@@ -178,15 +359,10 @@ func (a *App) clientSubscribe(ctx context.Context, tc *types.TargetConfig) error
 		}
 		subRequests = append(subRequests, subscriptionRequest{name: scName, req: req})
 	}
-	if t.Cfn != nil {
-		t.Cfn()
-	}
-	gnmiCtx, cancel := context.WithCancel(ctx)
-	t.Cfn = cancel
 CRCLIENT:
 	select {
-	case <-gnmiCtx.Done():
-		return gnmiCtx.Err()
+	case <-ctx.Done():
+		return ctx.Err()
 	default:
 		targetDialOpts := make([]grpc.DialOption, len(a.dialOpts))
 		copy(targetDialOpts, a.dialOpts)
@@ -195,7 +371,7 @@ CRCLIENT:
 			a.tunTargetCfn[tunnel.Target{ID: tc.Name, Type: tc.TunnelTargetType}] = cancel
 			a.ttm.Unlock()
 			targetDialOpts = append(targetDialOpts,
-				grpc.WithContextDialer(a.tunDialerFn(gnmiCtx, tc)),
+				grpc.WithContextDialer(a.tunDialerFn(ctx, tc)),
 			)
 			// overwrite target address
 			t.Config.Address = t.Config.Name
@@ -208,7 +384,9 @@ CRCLIENT:
 				logging.LogErrUnlessCanceled(a.Logger, err, "failed to initialize target", "target", tc.Name)
 			}
 			a.Logger.Info("retrying target", "target", tc.Name, "after", t.Config.RetryTimer)
-			time.Sleep(t.Config.RetryTimer)
+			if !sleepWithContext(ctx, t.Config.RetryTimer) {
+				return ctx.Err()
+			}
 			goto CRCLIENT
 		}
 	}
@@ -221,7 +399,7 @@ CRCLIENT:
 			"mode", sreq.req.GetSubscribe().GetMode(),
 			"encoding", sreq.req.GetSubscribe().GetEncoding(),
 		)
-		go t.Subscribe(gnmiCtx, sreq.req, sreq.name)
+		go t.Subscribe(ctx, sreq.req, sreq.name)
 	}
 	return nil
 }

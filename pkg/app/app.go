@@ -84,6 +84,8 @@ type App struct {
 	targetsChan   chan *target.Target
 	activeTargets map[string]struct{}
 	targetsLockFn map[string]context.CancelFunc
+	targetLockGen map[string]uint64
+	targetLockSeq uint64
 	rootDesc      desc.Descriptor
 	extDecoder    *formatters.ExtensionDecoder
 	// end collector
@@ -149,6 +151,7 @@ func New() *App {
 		targetsChan:   make(chan *target.Target),
 		activeTargets: make(map[string]struct{}),
 		targetsLockFn: make(map[string]context.CancelFunc),
+		targetLockGen: make(map[string]uint64),
 		//
 		router:       mux.NewRouter(),
 		apiServices:  make(map[string]*lockers.Service),

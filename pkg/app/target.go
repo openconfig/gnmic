@@ -25,18 +25,7 @@ import (
 func (a *App) initTarget(tc *types.TargetConfig) (*target.Target, error) {
 	t, ok := a.Targets[tc.Name]
 	if !ok {
-		t := target.NewTarget(tc)
-		for _, subName := range tc.Subscriptions {
-			if sub, ok := a.Config.Subscriptions[subName]; ok {
-				t.Subscriptions[subName] = sub
-			}
-		}
-		if len(t.Subscriptions) == 0 {
-			for n, sub := range a.Config.Subscriptions {
-				t.Subscriptions[n] = sub
-			}
-		}
-		err := a.parseProtoFiles(t)
+		t, err := a.buildTarget(tc)
 		if err != nil {
 			return nil, err
 		}
@@ -44,6 +33,157 @@ func (a *App) initTarget(tc *types.TargetConfig) (*target.Target, error) {
 		return t, nil
 	}
 	return t, nil
+}
+
+func (a *App) populateTargetSubscriptions(t *target.Target, tc *types.TargetConfig) {
+	if a.Config == nil {
+		return
+	}
+	for _, subName := range tc.Subscriptions {
+		if sub, ok := a.Config.Subscriptions[subName]; ok {
+			t.Subscriptions[subName] = sub
+		}
+	}
+	if len(t.Subscriptions) == 0 {
+		for n, sub := range a.Config.Subscriptions {
+			t.Subscriptions[n] = sub
+		}
+	}
+}
+
+// buildTarget constructs a Target and loads its subscriptions and proto files
+// without inserting it into a.Targets. Callers must hold a.configLock (at least
+// RLock) when accessing a.Config.Subscriptions.
+func (a *App) buildTarget(tc *types.TargetConfig) (*target.Target, error) {
+	t := target.NewTarget(tc)
+	a.populateTargetSubscriptions(t, tc)
+	if err := a.parseProtoFiles(t); err != nil {
+		return nil, err
+	}
+	return t, nil
+}
+
+// newTarget constructs a Target safely without holding a.operLock and without
+// exposing it in a.Targets.
+func (a *App) newTarget(tc *types.TargetConfig) (*target.Target, error) {
+	t := target.NewTarget(tc)
+	if a.configLock != nil {
+		a.configLock.RLock()
+	}
+	a.populateTargetSubscriptions(t, tc)
+	if a.configLock != nil {
+		a.configLock.RUnlock()
+	}
+	if err := a.parseProtoFiles(t); err != nil {
+		return nil, err
+	}
+	return t, nil
+}
+
+func (a *App) registerTargetAttempt(name string, cancel context.CancelFunc) uint64 {
+	a.operLock.Lock()
+	defer a.operLock.Unlock()
+	if a.targetsLockFn == nil {
+		a.targetsLockFn = make(map[string]context.CancelFunc)
+	}
+	if a.targetLockGen == nil {
+		a.targetLockGen = make(map[string]uint64)
+	}
+	if cfn, ok := a.targetsLockFn[name]; ok {
+		cfn()
+	}
+	a.targetLockSeq++
+	gen := a.targetLockSeq
+	a.targetsLockFn[name] = cancel
+	a.targetLockGen[name] = gen
+	return gen
+}
+
+func (a *App) advanceTargetAttempt(name string, prevGen uint64, cancel context.CancelFunc) (uint64, bool) {
+	a.operLock.Lock()
+	defer a.operLock.Unlock()
+	if a.targetLockGen == nil || a.targetLockGen[name] != prevGen {
+		return 0, false
+	}
+	a.targetLockSeq++
+	gen := a.targetLockSeq
+	a.targetsLockFn[name] = cancel
+	a.targetLockGen[name] = gen
+	return gen, true
+}
+
+func (a *App) replaceTargetAttemptCancel(name string, gen uint64, cancel context.CancelFunc) bool {
+	a.operLock.Lock()
+	defer a.operLock.Unlock()
+	if a.targetLockGen == nil || a.targetLockGen[name] != gen {
+		return false
+	}
+	a.targetsLockFn[name] = cancel
+	return true
+}
+
+func (a *App) isCurrentTargetGen(name string, gen uint64) bool {
+	a.operLock.RLock()
+	defer a.operLock.RUnlock()
+	return a.targetLockGen != nil && a.targetLockGen[name] == gen
+}
+
+func (a *App) hasTargetAttempt(name string) bool {
+	a.operLock.RLock()
+	defer a.operLock.RUnlock()
+	_, ok := a.targetLockGen[name]
+	return ok
+}
+
+func (a *App) publishTargetGeneration(name string, gen uint64, t *target.Target, ctx context.Context) bool {
+	a.operLock.Lock()
+	if a.targetLockGen == nil || a.targetLockGen[name] != gen || ctx.Err() != nil {
+		a.operLock.Unlock()
+		return false
+	}
+	if a.Targets == nil {
+		a.Targets = make(map[string]*target.Target)
+	}
+	prev := a.Targets[name]
+	a.Targets[name] = t
+	a.operLock.Unlock()
+	if prev != nil && prev != t {
+		prev.Close()
+	}
+	return true
+}
+
+func (a *App) removeTargetRuntime(name string, t *target.Target) bool {
+	if t == nil {
+		return false
+	}
+	removed := false
+	a.operLock.Lock()
+	if a.Targets != nil && a.Targets[name] == t {
+		delete(a.Targets, name)
+		removed = true
+	}
+	a.operLock.Unlock()
+	t.Close()
+	return removed
+}
+
+func (a *App) cleanupTargetGeneration(name string, gen uint64, t *target.Target) bool {
+	wasCurrentGen := false
+	a.operLock.Lock()
+	if a.targetLockGen != nil && a.targetLockGen[name] == gen {
+		delete(a.targetLockGen, name)
+		delete(a.targetsLockFn, name)
+		wasCurrentGen = true
+	}
+	if t != nil && a.Targets != nil && a.Targets[name] == t {
+		delete(a.Targets, name)
+	}
+	a.operLock.Unlock()
+	if t != nil {
+		t.Close()
+	}
+	return wasCurrentGen
 }
 
 func (a *App) stopTarget(ctx context.Context, name string) error {
@@ -57,6 +197,11 @@ func (a *App) stopTarget(ctx context.Context, name string) error {
 	}
 
 	a.Logger.Info("stopping target", "target", name)
+	if cfn, ok := a.targetsLockFn[name]; ok {
+		cfn()
+		delete(a.targetsLockFn, name)
+	}
+	delete(a.targetLockGen, name)
 	t := a.Targets[name]
 	t.StopSubscriptions()
 	delete(a.Targets, name)
@@ -85,6 +230,7 @@ func (a *App) DeleteTarget(ctx context.Context, name string) error {
 		cfn()
 		delete(a.targetsLockFn, name)
 	}
+	delete(a.targetLockGen, name)
 	if a.c != nil {
 		a.c.DeleteTarget(name)
 	}

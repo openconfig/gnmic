@@ -308,7 +308,9 @@ func (a *App) handleTargetsPost(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
+	a.configLock.RLock()
 	tc, ok := a.Config.Targets[id]
+	a.configLock.RUnlock()
 	if !ok {
 		w.WriteHeader(http.StatusNotFound)
 		_ = json.NewEncoder(w).Encode(APIErrors{Errors: []string{fmt.Sprintf("target %q not found", id)}})
