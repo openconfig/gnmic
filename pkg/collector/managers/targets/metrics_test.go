@@ -10,7 +10,9 @@ package targets_manager
 
 import (
 	"testing"
+	"time"
 
+	collstore "github.com/openconfig/gnmic/pkg/collector/store"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 )
@@ -28,6 +30,7 @@ func TestDeleteTargetMetrics(t *testing.T) {
 		tm.stats.targetUPMetric.WithLabelValues(name).Set(1)
 		tm.stats.targetConnStateMetric.WithLabelValues(name).Set(3)
 		tm.stats.subscribeResponseReceived.WithLabelValues(name, "sub1").Add(5)
+		tm.stats.subscribeResponseReceivedTotal.WithLabelValues(name, "sub1").Add(5)
 		tm.stats.droppedSubscribeResponses.WithLabelValues(name, "sub1").Add(1)
 		tm.stats.subscriptionFailedCount.WithLabelValues(name, "sub1", subscriptionRequestErrorTypeGRPC).Inc()
 	}
@@ -36,6 +39,7 @@ func TestDeleteTargetMetrics(t *testing.T) {
 	assertCount(t, "before targetUPMetric", tm.stats.targetUPMetric, 2)
 	assertCount(t, "before targetConnStateMetric", tm.stats.targetConnStateMetric, 2)
 	assertCount(t, "before subscribeResponseReceived", tm.stats.subscribeResponseReceived, 2)
+	assertCount(t, "before subscribeResponseReceivedTotal", tm.stats.subscribeResponseReceivedTotal, 2)
 	assertCount(t, "before droppedSubscribeResponses", tm.stats.droppedSubscribeResponses, 2)
 	assertCount(t, "before subscriptionFailedCount", tm.stats.subscriptionFailedCount, 2)
 
@@ -45,12 +49,65 @@ func TestDeleteTargetMetrics(t *testing.T) {
 	assertCount(t, "after targetUPMetric", tm.stats.targetUPMetric, 1)
 	assertCount(t, "after targetConnStateMetric", tm.stats.targetConnStateMetric, 1)
 	assertCount(t, "after subscribeResponseReceived", tm.stats.subscribeResponseReceived, 1)
+	assertCount(t, "after subscribeResponseReceivedTotal", tm.stats.subscribeResponseReceivedTotal, 1)
 	assertCount(t, "after droppedSubscribeResponses", tm.stats.droppedSubscribeResponses, 1)
 	assertCount(t, "after subscriptionFailedCount", tm.stats.subscriptionFailedCount, 1)
 
 	// The surviving series must be r2, not r1.
 	if got := testutil.ToFloat64(tm.stats.targetUPMetric.WithLabelValues("r2")); got != 1 {
 		t.Fatalf("r2 gnmic_target_up: got %v, want 1", got)
+	}
+	if got := testutil.ToFloat64(tm.stats.subscribeResponseReceivedTotal.WithLabelValues("r2", "sub1")); got != 5 {
+		t.Fatalf("r2 gnmic_subscribe_number_of_received_subscribe_response_messages_total: got %v, want 5", got)
+	}
+}
+
+func TestSubscribeResponseMetricsRegisteredAndIncremented(t *testing.T) {
+	tm := newTargetsTestManager(t)
+	addr := freeAddr(t)
+	srv := newStreamServer()
+	serveStreamGNMI(t, addr, srv)
+
+	tm.mu.Lock()
+	tm.subscriptions["s1"] = streamSubscription("s1", "/a")
+	tm.mu.Unlock()
+
+	cfg := retryTestConfig("t1", addr)
+	cfg.Subscriptions = []string{"s1"}
+	tm.apply("t1", cfg)
+
+	waitForState(t, tm, "t1", collstore.StateRunning, 5*time.Second)
+
+	deadline := time.Now().Add(5 * time.Second)
+	for testutil.ToFloat64(tm.stats.subscribeResponseReceivedTotal.WithLabelValues("t1", "s1")) < 2 {
+		if time.Now().After(deadline) {
+			t.Fatalf("expected >= 2 received subscribe responses, got %v",
+				testutil.ToFloat64(tm.stats.subscribeResponseReceivedTotal.WithLabelValues("t1", "s1")))
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	mfs, err := tm.reg.Gather()
+	if err != nil {
+		t.Fatalf("Gather: %v", err)
+	}
+	found := map[string]bool{}
+	for _, mf := range mfs {
+		found[mf.GetName()] = true
+	}
+	for _, want := range []string{
+		"gnmic_subscribe_number_of_received_subscribe_response_messages_total",
+		"gnmic_targets_subscribe_response_received_count",
+		"gnmic_target_up",
+	} {
+		if !found[want] {
+			t.Fatalf("metric %q missing from registry, got %v", want, found)
+		}
+	}
+	gotSub := testutil.ToFloat64(tm.stats.subscribeResponseReceivedTotal.WithLabelValues("t1", "s1"))
+	gotTargets := testutil.ToFloat64(tm.stats.subscribeResponseReceived.WithLabelValues("t1", "s1"))
+	if gotSub != gotTargets {
+		t.Fatalf("subscribe counter (%v) != targets counter (%v)", gotSub, gotTargets)
 	}
 }
 

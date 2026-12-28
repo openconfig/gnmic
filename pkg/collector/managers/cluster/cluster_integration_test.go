@@ -131,7 +131,7 @@ func TestClusterManager_reconcileAssignments_assignsTargets(t *testing.T) {
 	}
 
 	ca := &captureAssigner{}
-	cm := NewClusterManager(st)
+	cm := NewClusterManager(st, nil)
 	cm.logger = slog.Default()
 	cm.clusteringConfig = &config.Clustering{ClusterName: "lab", InstanceName: "node1"}
 	cm.locker = testutil.NewFakeLocker()
@@ -180,7 +180,7 @@ func TestClusterManager_handleTargetDelete_deletesFromOtherMembers(t *testing.T)
 			if assignee != "" {
 				fl.SetLock(targetLockKey("router1", "lab"), assignee)
 			}
-			cm := NewClusterManager(testutil.NewTestStore(t))
+			cm := NewClusterManager(testutil.NewTestStore(t), nil)
 			cm.logger = slog.Default()
 			cm.clusteringConfig = &config.Clustering{ClusterName: "lab", InstanceName: "node1"}
 			cm.locker = fl

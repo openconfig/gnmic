@@ -44,7 +44,7 @@ func newTestServer(t testing.TB) *Server {
 		targets_manager.NewTargetsManager(ctx, st, pipeline, reg),
 		outputs_manager.NewOutputsManager(ctx, st, pipeline, reg),
 		inputs_manager.NewInputsManager(ctx, st, pipeline),
-		cluster_manager.NewClusterManager(st),
+		cluster_manager.NewClusterManager(st, reg),
 		reg,
 	)
 	s.logger = logging.DiscardLogger()

@@ -65,7 +65,7 @@ func New(ctx context.Context, configStore store.Store[any]) *Collector {
 	pipeline := make(chan *pipeline.Msg, defaultPipelineBufferSize)
 	reg := prometheus.NewRegistry()
 
-	clusterManager := cluster_manager.NewClusterManager(s)
+	clusterManager := cluster_manager.NewClusterManager(s, reg)
 	targetsManager := targets_manager.NewTargetsManager(ctx, s, pipeline, reg)
 	outputsManager := outputs_manager.NewOutputsManager(ctx, s, pipeline, reg)
 	inputsManager := inputs_manager.NewInputsManager(ctx, s, pipeline)

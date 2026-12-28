@@ -48,7 +48,7 @@ func (a *lockAssigner) Unassign(ctx context.Context, _ *Member, targets ...strin
 func newLockedCluster(t *testing.T, loads map[string]int) (*ClusterManager, *lockAssigner) {
 	t.Helper()
 	fl := testutil.NewFakeLocker()
-	cm := NewClusterManager(testutil.NewTestStore(t))
+	cm := NewClusterManager(testutil.NewTestStore(t), nil)
 	cm.logger = slog.New(slog.DiscardHandler)
 	cm.clusteringConfig = &config.Clustering{ClusterName: "lab", InstanceName: "node1"}
 	cm.locker = fl
@@ -405,7 +405,7 @@ func TestClusterManager_lifecycle(t *testing.T) {
 		}
 	}
 	l := &serviceLocker{FakeLocker: testutil.NewFakeLocker(), services: []*lockers.Service{{ID: "node1", Address: addr}}}
-	cm := NewClusterManager(st)
+	cm := NewClusterManager(st, nil)
 	var wg sync.WaitGroup
 	if err := cm.Start(ctx, l, &wg); err != nil {
 		t.Fatal(err)
