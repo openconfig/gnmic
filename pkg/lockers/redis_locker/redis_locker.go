@@ -240,6 +240,20 @@ func (k *redisLocker) String() string {
 	return string(b)
 }
 
+func (k *redisLocker) LeaseDuration() time.Duration {
+	if k.Cfg != nil && k.Cfg.LeaseDuration > 0 {
+		return k.Cfg.LeaseDuration
+	}
+	return defaultLeaseDuration
+}
+
+func (k *redisLocker) RetryInterval() time.Duration {
+	if k.Cfg != nil && k.Cfg.RetryTimer > 0 {
+		return k.Cfg.RetryTimer
+	}
+	return defaultRetryTimer
+}
+
 // genRandValue is required to generate a random value
 // so that the redislock algorithm works properly
 // especially in multi-server setups.

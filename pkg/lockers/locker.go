@@ -58,6 +58,13 @@ type Locker interface {
 	List(ctx context.Context, prefix string) (map[string]string, error)
 }
 
+// LeaseTimingsProvider is an optional interface that Locker implementations can
+// satisfy to report their effective lease duration and retry interval.
+type LeaseTimingsProvider interface {
+	LeaseDuration() time.Duration
+	RetryInterval() time.Duration
+}
+
 type Initializer func() Locker
 
 var Lockers = map[string]Initializer{}

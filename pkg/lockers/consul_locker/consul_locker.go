@@ -24,9 +24,10 @@ import (
 )
 
 const (
-	defaultSessionTTL = 10 * time.Second
-	defaultRetryTimer = 2 * time.Second
-	defaultDelay      = 5 * time.Second
+	defaultSessionTTL      = 10 * time.Second
+	defaultRetryTimer      = 2 * time.Second
+	defaultDelay           = 5 * time.Second
+	defaultServerLockDelay = 15 * time.Second
 )
 
 func init() {
@@ -280,4 +281,34 @@ func (c *ConsulLocker) String() string {
 		return ""
 	}
 	return string(b)
+}
+
+func (c *ConsulLocker) LeaseDuration() time.Duration {
+	ttl := defaultSessionTTL
+	// When SessionEntry.LockDelay is 0, Consul's API omits lock_delay and the
+	// server applies its built-in 15s default.
+	delay := defaultServerLockDelay
+	if c.Cfg != nil {
+		if c.Cfg.SessionTTL > 0 {
+			ttl = c.Cfg.SessionTTL
+		}
+		switch {
+		case c.Cfg.Delay < 0:
+			delay = defaultDelay
+		case c.Cfg.Delay == 0:
+			delay = defaultServerLockDelay
+		case c.Cfg.Delay > 60*time.Second:
+			delay = 60 * time.Second
+		default:
+			delay = c.Cfg.Delay
+		}
+	}
+	return ttl + delay
+}
+
+func (c *ConsulLocker) RetryInterval() time.Duration {
+	if c.Cfg != nil && c.Cfg.RetryTimer > 0 {
+		return c.Cfg.RetryTimer
+	}
+	return defaultRetryTimer
 }

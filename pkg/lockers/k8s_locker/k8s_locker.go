@@ -194,3 +194,17 @@ func (k *k8sLocker) String() string {
 	b, _ := json.Marshal(k.Cfg)
 	return string(b)
 }
+
+func (k *k8sLocker) LeaseDuration() time.Duration {
+	if k.Cfg != nil && k.Cfg.LeaseDuration > 0 {
+		return k.Cfg.LeaseDuration
+	}
+	return defaultLeaseDuration
+}
+
+func (k *k8sLocker) RetryInterval() time.Duration {
+	if k.Cfg != nil && k.Cfg.RetryPeriod > 0 {
+		return k.Cfg.RetryPeriod
+	}
+	return min(defaultRetryPeriod, k.LeaseDuration()/4)
+}
