@@ -22,7 +22,9 @@ If TLS is configured with client authentication, requests must include valid cli
 
 ## Target credential redaction
 
-By default, target **`password`** and OAuth **`token`** fields are **not** returned as plain text in JSON responses. They appear as **`****`** anywhere the API returns target configuration (for example `GET /api/v1/targets`, `GET /api/v1/config/targets`, and related endpoints).
+By default, target **`password`** and OAuth **`token`** fields are **not** returned as plain text in JSON responses. They appear as **`****`** anywhere the API returns target configuration (for example `GET /api/v1/targets`, `GET /api/v1/config`, `GET /api/v1/config/tunnel-target-matches`, and the `/api/v1/sse/{kind}` streams).
+
+Credentials of outputs, inputs, loaders and clustering are not covered. `GET /api/v1/config` and the endpoints of those sections return them as configured.
 
 To return real credentials (for example when debugging), set in your collector configuration:
 

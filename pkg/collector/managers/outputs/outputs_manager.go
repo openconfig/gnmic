@@ -123,10 +123,10 @@ func (mgr *OutputsManager) Start(cache cache.Cache, wg *sync.WaitGroup) error {
 					mgr.reconcileOutputs()
 					continue
 				}
-				mgr.logger.Info("got output event", "event", ev)
+				mgr.logger.Info("got output event", "name", ev.Name, "event-type", ev.EventType)
 				cfg, ok := ev.Object.(map[string]any)
 				if !ok {
-					mgr.logger.Error("invalid output config", "event", ev)
+					mgr.logger.Error("invalid output config", "name", ev.Name, "type", fmt.Sprintf("%T", ev.Object))
 					continue
 				}
 				switch ev.EventType {
@@ -152,10 +152,10 @@ func (mgr *OutputsManager) Start(cache cache.Cache, wg *sync.WaitGroup) error {
 					mgr.reconcileProcessors()
 					continue
 				}
-				mgr.logger.Info("got processor event", "event", ev)
+				mgr.logger.Info("got processor event", "name", ev.Name, "event-type", ev.EventType)
 				cfg, ok := ev.Object.(map[string]any)
 				if !ok {
-					mgr.logger.Error("invalid processor config", "event", ev)
+					mgr.logger.Error("invalid processor config", "name", ev.Name, "type", fmt.Sprintf("%T", ev.Object))
 					continue
 				}
 				switch ev.EventType {
@@ -381,7 +381,7 @@ func (mgr *OutputsManager) updateOutput(name string, cfg map[string]any) {
 		return
 	}
 
-	mgr.logger.Info("updating output", "name", name, "cfg", cfg)
+	mgr.logger.Info("updating output", "name", name)
 	mo.Lock()
 	defer mo.Unlock()
 	err := mo.Impl.Update(mgr.ctx, cfg)
@@ -404,7 +404,7 @@ func (mgr *OutputsManager) updateOutput(name string, cfg map[string]any) {
 	mo.Cfg = cfg
 	mgr.mu.Unlock()
 	mgr.setUpdateError(name, "")
-	mgr.logger.Info("updated output", "name", name, "cfg", cfg)
+	mgr.logger.Info("updated output", "name", name)
 }
 
 // reconcileOutputs brings the running outputs in line with the store after the

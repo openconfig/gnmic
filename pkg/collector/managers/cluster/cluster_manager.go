@@ -381,7 +381,7 @@ func (c *ClusterManager) runLeader(ctx context.Context) error {
 				}
 				continue
 			}
-			c.logger.Info("targets update", "targets", targets)
+			c.logger.Info("targets update", "target", targets.Name, "event-type", targets.EventType)
 			switch targets.EventType {
 			case store.EventTypeCreate:
 				known[targets.Name] = struct{}{}

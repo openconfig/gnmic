@@ -162,7 +162,7 @@ func (s *Server) sendSSEEvent(w http.ResponseWriter, flusher http.Flusher, store
 		Kind:      ev.Kind,
 		Name:      ev.Name,
 		EventType: string(ev.EventType),
-		Object:    ev.Object,
+		Object:    s.redact(ev.Object),
 	})
 	if err != nil {
 		s.logger.Error("failed to marshal SSE event", "error", err)

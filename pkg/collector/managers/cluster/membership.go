@@ -79,6 +79,8 @@ func (m *membership) Watch(ctx context.Context) (<-chan map[string]*Member, func
 	ch := make(chan map[string]*Member)
 
 	go func() {
+		// Only the sender closes ch: a send on a closed channel panics.
+		defer close(ch)
 		defer cancel()
 		for {
 			select {
@@ -100,10 +102,7 @@ func (m *membership) Watch(ctx context.Context) (<-chan map[string]*Member, func
 			}
 		}
 	}()
-	return ch, func() {
-		cancel()
-		close(ch)
-	}, nil
+	return ch, cancel, nil
 }
 
 func (m *membership) Register(ctx context.Context, clusterName string, self *Registration) (func() error, error) {

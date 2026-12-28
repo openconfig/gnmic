@@ -57,11 +57,9 @@ func (s *Server) handleConfigInputsPost(w http.ResponseWriter, r *http.Request) 
 	}
 	defer r.Body.Close()
 	cfg := map[string]any{}
-	fmt.Println("body", string(body))
 	err = json.Unmarshal(body, &cfg)
 	if err != nil {
 		w.WriteHeader(http.StatusBadRequest)
-		fmt.Println("err", err)
 		json.NewEncoder(w).Encode(APIErrors{Errors: []string{err.Error()}})
 		return
 	}
