@@ -567,26 +567,28 @@ func (a *App) getInstanceToTargetsMapping(ctx context.Context) (map[string][]str
 }
 
 func (a *App) getInstancesTagsMatches(tags []string) map[string]int {
-	maxMatch := make(map[string]int)
-	numTags := len(tags)
-	if numTags == 0 {
-		return maxMatch
-	}
-	for name, s := range a.apiServices {
-		name = strings.TrimSuffix(name, "-api")
-		maxMatch[name] = 0
-		for i, tag := range s.Tags {
-			if i+1 > numTags {
-				break
-			}
-			if tag == tags[i] {
-				maxMatch[name]++
-				continue
-			}
-			break
-		}
-	}
-	return maxMatch
+    maxMatch := make(map[string]int)
+    if len(tags) == 0 {
+        return maxMatch
+    }
+
+    for name, s := range a.apiServices {
+        name = strings.TrimSuffix(name, "-api")
+        maxMatch[name] = 0
+
+        instanceTags := make(map[string]struct{}, len(s.Tags))
+        for _, tag := range s.Tags {
+            instanceTags[tag] = struct{}{}
+        }
+
+        for _, tag := range tags {
+            if _, ok := instanceTags[tag]; ok {
+                maxMatch[name]++
+            }
+        }
+    }
+
+    return maxMatch
 }
 
 func (a *App) getHighestTagsMatches(tagsCount map[string]int) []string {
