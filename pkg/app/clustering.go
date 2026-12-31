@@ -755,82 +755,160 @@ func (a *App) createAPIClient() error {
 func (a *App) clusterRebalanceTargets() error {
 	a.dispatchLock.Lock()
 	defer a.dispatchLock.Unlock()
+	
+	type affinityGroup struct {
+		instances []string
+		targets   []string
+	}
 
-	rebalanceCount := 0 // counts the number of iterations
-	maxIter := -1       // stores the maximum expected number of iterations
-	for {
-		// get most loaded and least loaded
-		load, err := a.getInstancesLoad()
+	rebalanceCount := 0
+
+	for rebalanceCount < maxRebalanceLoop {
+		// Get current target assignments.
+		targetMapping, err := a.getTargetToInstanceMapping(a.ctx)
 		if err != nil {
 			return err
 		}
-		highest, lowest := a.getHighAndLowInstance(load)
-		lowLoad := load[lowest]
-		highLoad := load[highest]
-		delta := highLoad - lowLoad
-		if maxIter < 0 { // set max number of iteration to delta/2
-			maxIter = delta / 2
-			if maxIter > maxRebalanceLoop {
-				maxIter = maxRebalanceLoop
+
+		groups := make(map[string]*affinityGroup)
+		var misplaced string
+
+		// Group targets by their preferred instances.
+		for name, owner := range targetMapping {
+			tc, ok := a.Config.Targets[name]
+			if !ok {
+				continue
 			}
-		}
-		a.Logger.Info("rebalancing",
-			"high_instance", highest, "high_load", highLoad,
-			"low_instance", lowest, "low_load", lowLoad,
-		)
-		// nothing to do
-		if delta < 2 {
-			return nil
-		}
-		if rebalanceCount >= maxIter {
-			return nil
-		}
-		// there is some work to do
-		// get highest load instance targets
-		highInstanceTargets, err := a.getInstanceTargets(a.ctx, highest)
-		if err != nil {
-			return err
-		}
-		if len(highInstanceTargets) == 0 {
-			return nil
-		}
-		// Pick the first target that still has a known config.
-		//
-		// The lookup has to happen before unassigning. A target whose config is
-		// gone cannot be re-dispatched, so unassigning it first strands it: no
-		// instance holds its lock and there is nothing left to hand on. It stays
-		// stranded, because the next rebalance reads the instance load rather
-		// than the loader's target list and never revisits it.
-		//
-		// A missing config must not abort the rebalance either. Returning here
-		// leaves every remaining imbalance in place, so one unresolvable target
-		// is enough to stop redistribution for the whole cluster.
-		var (
-			targetName string
-			tc         *types.TargetConfig
-		)
-		for _, name := range highInstanceTargets {
-			if cfg, ok := a.Config.Targets[name]; ok {
-				targetName, tc = name, cfg
+
+			var eligible []string
+
+			if len(tc.Tags) == 0 {
+				// Targets without affinity tags can use all instances.
+				for instance := range a.apiServices {
+					eligible = append(eligible, strings.TrimSuffix(instance, "-api"))
+				}
+			} else {
+				tagCount := a.getInstancesTagsMatches(tc.Tags)
+				eligible = a.getHighestTagsMatches(tagCount)
+			}
+
+			sort.Strings(eligible)
+
+			// Check whether the target is assigned to a preferred instance.
+			ownerEligible := false
+			for _, instance := range eligible {
+				if instance == owner {
+					ownerEligible = true
+					break
+				}
+			}
+
+			if !ownerEligible {
+				misplaced = name
 				break
 			}
-			a.Logger.Info("skipping target with no known config during rebalance",
-				"target", name, "instance", highest)
+
+			key := strings.Join(eligible, "\x00")
+			if groups[key] == nil {
+				groups[key] = &affinityGroup{instances: eligible}
+			}
+			groups[key].targets = append(groups[key].targets, name)
 		}
-		if tc == nil {
-			a.Logger.Info("no target with a known config to rebalance",
-				"instance", highest, "num_targets", len(highInstanceTargets))
+
+		// Move targets that are no longer assigned to a preferred instance.
+		if misplaced != "" {
+			tc := a.Config.Targets[misplaced]
+			owner := targetMapping[misplaced]
+
+			a.Logger.Info("rebalancing target to preferred instance",
+				"target", misplaced,
+				"current_instance", owner,
+			)
+
+			if err := a.unassignTarget(a.ctx, misplaced, owner+"-api"); err != nil {
+				return err
+			}
+			if err := a.dispatchTarget(a.ctx, tc); err != nil {
+				return err
+			}
+
+			rebalanceCount++
+			continue
+		}
+
+		// Balance load independently within each affinity group.
+		moved := false
+
+		for _, group := range groups {
+			if len(group.instances) < 2 {
+				continue
+			}
+
+			load := make(map[string]int)
+			for _, instance := range group.instances {
+				load[instance] = 0
+			}
+
+			for _, name := range group.targets {
+				load[targetMapping[name]]++
+			}
+
+			highest, lowest := a.getHighAndLowInstance(load)
+			highLoad, lowLoad := load[highest], load[lowest]
+			delta := highLoad - lowLoad
+
+			a.Logger.Info("rebalancing",
+				"instances", group.instances,
+				"high_instance", highest,
+				"high_load", highLoad,
+				"low_instance", lowest,
+				"low_load", lowLoad,
+			)
+
+			// Nothing to do if the load difference is less than two.
+			if delta < 2 {
+				continue
+			}
+
+			sort.Strings(group.targets)
+
+			// Move one target from the most-loaded instance.
+			for _, name := range group.targets {
+				if targetMapping[name] != highest {
+					continue
+				}
+
+				tc, ok := a.Config.Targets[name]
+				if !ok {
+					continue
+				}
+
+				if err := a.unassignTarget(a.ctx, name, highest+"-api"); err != nil {
+					return err
+				}
+				if err := a.dispatchTarget(a.ctx, tc, highest+"-api"); err != nil {
+					return err
+				}
+
+				rebalanceCount++
+				moved = true
+				break
+			}
+
+			if moved {
+				break
+			}
+		}
+
+		// Stop when all affinity groups are balanced.
+		if !moved {
 			return nil
 		}
-		// move it to the lowest load instance
-		err = a.unassignTarget(a.ctx, targetName, highest+"-api")
-		if err != nil {
-			return err
-		}
-		err = a.dispatchTarget(a.ctx, tc)
-		if err != nil {
-			return err
-		}
-		rebalanceCount++
 	}
+
+	a.Logger.Warn("maximum rebalance iterations reached",
+		"iterations", rebalanceCount,
+	)
+
+	return nil
 }
