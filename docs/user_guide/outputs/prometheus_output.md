@@ -389,6 +389,88 @@ For the previous example the labels would be:
 {interface_name="1/1/1",subinterface_index=0,source="$routerIP:Port",subscription_name="port-stats"}
 ```
 
+### Export interface statistics from a JSON array
+
+The keyed subscription in [issue #878](https://github.com/openconfig/gnmic/issues/878) returns one interface per update and supplies its name in the `Interface_Name` tag. The reported event is:
+
+```json
+{
+  "name": "if_stats",
+  "timestamp": 1796527565878966000,
+  "tags": {
+    "Interface_Name": "GigabitEthernet1/0/48",
+    "source": "h3c_switch",
+    "subscription-name": "if_stats"
+  },
+  "values": {
+    "/Ifmgr/Statistics/Interface": [
+      {
+        "ifmgr-data:AbbreviatedName": "GE1/0/48",
+        "ifmgr-data:IfIndex": 48,
+        "ifmgr-data:InDiscards": 4452,
+        "ifmgr-data:InErrors": 0,
+        "ifmgr-data:InNUcastPkts": 127963063,
+        "ifmgr-data:InOctets": 86628066417,
+        "ifmgr-data:InPktRate": 23,
+        "ifmgr-data:InPkts": 893957015,
+        "ifmgr-data:InRate": 2332,
+        "ifmgr-data:InUcastPkts": 765993952,
+        "ifmgr-data:InUnknownProtos": 0,
+        "ifmgr-data:LastClear": "0000-00-00T00:00:00",
+        "ifmgr-data:Name": "GigabitEthernet1/0/48",
+        "ifmgr-data:OutDiscards": 0,
+        "ifmgr-data:OutErrors": 0,
+        "ifmgr-data:OutNUcastPkts": 23136465,
+        "ifmgr-data:OutOctets": 1530879888879,
+        "ifmgr-data:OutPktRate": 25,
+        "ifmgr-data:OutPkts": 1629851559,
+        "ifmgr-data:OutRate": 6253,
+        "ifmgr-data:OutUcastPkts": 1606715094
+      }
+    ]
+  }
+}
+```
+
+The exporter sees a single array in `values`. With `strings-as-labels: true`, it emits the parent metric with a fallback value of `1`. The packet and octet counts are inside the array.
+
+Attach an `event-jq` processor to the output to replace the array with one path per numeric field. The length check limits the transformation to single-interface updates.
+
+```yaml
+outputs:
+  my_prom_exporter:
+    type: prometheus
+    metric-prefix: h3c
+    append-subscription-name: false
+    strings-as-labels: true
+    event-processors: [interface-stats]
+
+processors:
+  interface-stats:
+    event-jq:
+      expression: |
+        "/Ifmgr/Statistics/Interface" as $path
+        | map(
+            if .values[$path] | type == "array" and length == 1 then
+              .values |= (
+                .[$path][0] as $row
+                | del(.[$path]) + ($row | with_entries(
+                    select((.value | type) == "number")
+                    | .key = ($path + "/" + (.key | ltrimstr("ifmgr-data:")))
+                  ))
+              )
+            else . end
+          )
+```
+
+The processed event retains its timestamp and tags. Its values include `/Ifmgr/Statistics/Interface/InErrors` with value `0`. A scrape of `/metrics` exposes these samples for the example event:
+
+```text
+h3c_Ifmgr_Statistics_Interface_InPkts{Interface_Name="GigabitEthernet1/0/48",source="h3c_switch",subscription_name="if_stats"} 893957015
+h3c_Ifmgr_Statistics_Interface_InOctets{Interface_Name="GigabitEthernet1/0/48",source="h3c_switch",subscription_name="if_stats"} 86628066417
+h3c_Ifmgr_Statistics_Interface_InRate{Interface_Name="GigabitEthernet1/0/48",source="h3c_switch",subscription_name="if_stats"} 2332
+```
+
 ## Service Registration
 
 `gnmic` supports `prometheus_output` service registration via `Consul`.
